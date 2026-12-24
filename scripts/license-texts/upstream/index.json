@@ -1,0 +1,291 @@
+{
+  "none_found": {
+    "dark-light 1.1.1": {
+      "commit": "0b41b1c8fdb1c7cec15ef8225588aaf20853b7ce",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/frewsxcv/rust-dark-light"
+    },
+    "drm-fourcc 2.2.0": {
+      "commit": "7b9f80060ffd4b35cd236437e65a17fb517d163c",
+      "license": "MIT",
+      "repository": "https://github.com/danielzfranklin/drm-fourcc-rs"
+    },
+    "hexf-parse 0.2.1": {
+      "commit": "4225763d744183d720f575ae96d04161b4d08ea0",
+      "license": "CC0-1.0",
+      "repository": "https://github.com/lifthrasiir/hexf"
+    }
+  },
+  "source_headers": {
+    "kamadak-exif 0.5.5": "src/lib.rs"
+  },
+  "texts": {
+    "codespan-reporting 0.11.1": {
+      "commit": "fd389a13f5bb6d625b71e2e4694b26e127f393f9",
+      "files": [
+        {
+          "file": "codespan-LICENSE",
+          "url": "https://raw.githubusercontent.com/brendanzab/codespan/fd389a13f5bb6d625b71e2e4694b26e127f393f9/LICENSE"
+        }
+      ]
+    },
+    "gpu-alloc 0.6.2": {
+      "commit": "61020bdcb4eb04fca6bbf748aeb9570e859236e0",
+      "files": [
+        {
+          "file": "gpu-alloc-COPYING",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-alloc/61020bdcb4eb04fca6bbf748aeb9570e859236e0/COPYING"
+        },
+        {
+          "file": "gpu-alloc-APACHE",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-alloc/61020bdcb4eb04fca6bbf748aeb9570e859236e0/license/APACHE"
+        },
+        {
+          "file": "gpu-alloc-MIT",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-alloc/61020bdcb4eb04fca6bbf748aeb9570e859236e0/license/MIT"
+        }
+      ]
+    },
+    "gpu-alloc-types 0.3.1": {
+      "commit": "7ddd1fe576fcfc503347eb97e476a47581479f22",
+      "files": [
+        {
+          "file": "gpu-alloc-COPYING",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-alloc/7ddd1fe576fcfc503347eb97e476a47581479f22/COPYING"
+        },
+        {
+          "file": "gpu-alloc-APACHE",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-alloc/7ddd1fe576fcfc503347eb97e476a47581479f22/license/APACHE"
+        },
+        {
+          "file": "gpu-alloc-MIT",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-alloc/7ddd1fe576fcfc503347eb97e476a47581479f22/license/MIT"
+        }
+      ]
+    },
+    "gpu-descriptor 0.2.4": {
+      "commit": "706689f8be1621bd1bc6da363fca43aa1df11f8c",
+      "files": [
+        {
+          "file": "gpu-descriptor-COPYING",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-descriptor/706689f8be1621bd1bc6da363fca43aa1df11f8c/COPYING"
+        },
+        {
+          "file": "gpu-descriptor-APACHE",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-descriptor/706689f8be1621bd1bc6da363fca43aa1df11f8c/license/APACHE"
+        },
+        {
+          "file": "gpu-descriptor-MIT",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-descriptor/706689f8be1621bd1bc6da363fca43aa1df11f8c/license/MIT"
+        }
+      ]
+    },
+    "gpu-descriptor-types 0.1.2": {
+      "commit": "706689f8be1621bd1bc6da363fca43aa1df11f8c",
+      "files": [
+        {
+          "file": "gpu-descriptor-COPYING",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-descriptor/706689f8be1621bd1bc6da363fca43aa1df11f8c/COPYING"
+        },
+        {
+          "file": "gpu-descriptor-APACHE",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-descriptor/706689f8be1621bd1bc6da363fca43aa1df11f8c/license/APACHE"
+        },
+        {
+          "file": "gpu-descriptor-MIT",
+          "url": "https://raw.githubusercontent.com/zakarumych/gpu-descriptor/706689f8be1621bd1bc6da363fca43aa1df11f8c/license/MIT"
+        }
+      ]
+    },
+    "iced_core 0.13.2": {
+      "commit": "7ea4da55b7715fd100af73caab6d239691d37977",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/7ea4da55b7715fd100af73caab6d239691d37977/LICENSE"
+        }
+      ]
+    },
+    "iced_futures 0.13.2": {
+      "commit": "b1c13e285ee6009a3c547ffb12038b0ca91c4d35",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/b1c13e285ee6009a3c547ffb12038b0ca91c4d35/LICENSE"
+        }
+      ]
+    },
+    "iced_graphics 0.13.0": {
+      "commit": "9458967963411b04dd8d41aa06b6349fbeb7a1f6",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/9458967963411b04dd8d41aa06b6349fbeb7a1f6/LICENSE"
+        }
+      ]
+    },
+    "iced_renderer 0.13.0": {
+      "commit": "9458967963411b04dd8d41aa06b6349fbeb7a1f6",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/9458967963411b04dd8d41aa06b6349fbeb7a1f6/LICENSE"
+        }
+      ]
+    },
+    "iced_runtime 0.13.2": {
+      "commit": "b1c13e285ee6009a3c547ffb12038b0ca91c4d35",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/b1c13e285ee6009a3c547ffb12038b0ca91c4d35/LICENSE"
+        }
+      ]
+    },
+    "iced_tiny_skia 0.13.0": {
+      "commit": "9458967963411b04dd8d41aa06b6349fbeb7a1f6",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/9458967963411b04dd8d41aa06b6349fbeb7a1f6/LICENSE"
+        }
+      ]
+    },
+    "iced_wgpu 0.13.5": {
+      "commit": "78f82b7fcfadf0e3f246db484cacb5eeb011ed59",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/78f82b7fcfadf0e3f246db484cacb5eeb011ed59/LICENSE"
+        }
+      ]
+    },
+    "iced_widget 0.13.4": {
+      "commit": "dc38af122ea8ecf0f53622e8bfc220b728839117",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/dc38af122ea8ecf0f53622e8bfc220b728839117/LICENSE"
+        }
+      ]
+    },
+    "iced_winit 0.13.0": {
+      "commit": "9458967963411b04dd8d41aa06b6349fbeb7a1f6",
+      "files": [
+        {
+          "file": "iced-LICENSE",
+          "url": "https://raw.githubusercontent.com/iced-rs/iced/9458967963411b04dd8d41aa06b6349fbeb7a1f6/LICENSE"
+        }
+      ]
+    },
+    "lyon 1.0.19": {
+      "commit": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "files": [
+        {
+          "file": "lyon-LICENSE-APACHE",
+          "url": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE"
+        },
+        {
+          "file": "lyon-LICENSE-MIT",
+          "url": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT"
+        }
+      ]
+    },
+    "lyon_algorithms 1.0.22": {
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": [
+        {
+          "file": "lyon-LICENSE-APACHE",
+          "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE"
+        },
+        {
+          "file": "lyon-LICENSE-MIT",
+          "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
+        }
+      ]
+    },
+    "lyon_geom 1.0.20": {
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": [
+        {
+          "file": "lyon-LICENSE-APACHE",
+          "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE"
+        },
+        {
+          "file": "lyon-LICENSE-MIT",
+          "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
+        }
+      ]
+    },
+    "lyon_path 1.0.19": {
+      "commit": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "files": [
+        {
+          "file": "lyon-LICENSE-APACHE",
+          "url": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE"
+        },
+        {
+          "file": "lyon-LICENSE-MIT",
+          "url": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT"
+        }
+      ]
+    },
+    "lyon_tessellation 1.0.23": {
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": [
+        {
+          "file": "lyon-LICENSE-APACHE",
+          "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE"
+        },
+        {
+          "file": "lyon-LICENSE-MIT",
+          "url": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
+        }
+      ]
+    },
+    "naga 0.19.2": {
+      "commit": "61d779d4d67111bcf34f4b3b8b59e0d2dc6147f4",
+      "files": [
+        {
+          "file": "wgpu-LICENSE.APACHE",
+          "url": "https://raw.githubusercontent.com/gfx-rs/wgpu/61d779d4d67111bcf34f4b3b8b59e0d2dc6147f4/LICENSE.APACHE"
+        },
+        {
+          "file": "wgpu-LICENSE.MIT",
+          "url": "https://raw.githubusercontent.com/gfx-rs/wgpu/61d779d4d67111bcf34f4b3b8b59e0d2dc6147f4/LICENSE.MIT"
+        }
+      ]
+    },
+    "profiling 1.0.18": {
+      "commit": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "files": [
+        {
+          "file": "profiling-LICENSE-APACHE",
+          "url": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE"
+        },
+        {
+          "file": "profiling-LICENSE-MIT",
+          "url": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT"
+        }
+      ]
+    },
+    "spirv 0.3.0+sdk-1.3.268.0": {
+      "commit": "e91a5debc10c395b36db7721dfff6326d697a1e2",
+      "files": [
+        {
+          "file": "rspirv-LICENSE",
+          "url": "https://raw.githubusercontent.com/gfx-rs/rspirv/e91a5debc10c395b36db7721dfff6326d697a1e2/LICENSE"
+        }
+      ]
+    },
+    "svg_fmt 0.4.5": {
+      "commit": "93f414cd572b5c2781df93dbdc068ed13443d05a",
+      "files": [
+        {
+          "file": "rust_debug-LICENSE",
+          "url": "https://raw.githubusercontent.com/nical/rust_debug/93f414cd572b5c2781df93dbdc068ed13443d05a/LICENSE"
+        }
+      ]
+    }
+  }
+}

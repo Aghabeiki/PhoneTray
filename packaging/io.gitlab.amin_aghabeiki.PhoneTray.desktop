@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Tray
+GenericName=Phone app launcher
+Comment=Open your Android phone's apps in their own windows on your computer
+Exec=phone-tray
+Icon=io.gitlab.amin_aghabeiki.PhoneTray
+Terminal=false
+Categories=Utility;
+Keywords=android;phone;scrcpy;adb;mirror;apps;
+StartupWMClass=io.gitlab.amin_aghabeiki.PhoneTray

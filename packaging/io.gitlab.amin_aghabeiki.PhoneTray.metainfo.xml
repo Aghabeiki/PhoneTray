@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.gitlab.amin_aghabeiki.PhoneTray</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Phone Tray</name>
+  <summary>Open your Android phone's apps in their own windows</summary>
+  <developer id="io.gitlab.amin_aghabeiki">
+    <name>Amin Aghabeiki</name>
+  </developer>
+  <description>
+    <p>
+      Phone Tray lives in your system tray. Click it, pick an app from your
+      phone with its real icon, and it opens in its own window on your
+      computer, while the phone stays locked.
+    </p>
+    <ul>
+      <li>Real app icons and search, with recently opened apps first</li>
+      <li>Each app in its own window, several apps per phone at once</li>
+      <li>Phone, tablet and desktop layouts, and windows that resize like desktop apps</li>
+      <li>USB or Wi-Fi, with QR-code pairing</li>
+      <li>Never unlocks the phone and never writes its settings</li>
+    </ul>
+    <p>
+      Phone Tray uses adb and scrcpy installed on your computer; it does not
+      bundle them.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.gitlab.amin_aghabeiki.PhoneTray.desktop</launchable>
+  <url type="homepage">https://github.com/Aghabeiki/PhoneTray</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The apps of a phone, ready to open</caption>
+      <image>https://raw.githubusercontent.com/Aghabeiki/PhoneTray/main/docs/images/app-list.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Apps running in their own windows, with a Stop button each</caption>
+      <image>https://raw.githubusercontent.com/Aghabeiki/PhoneTray/main/docs/images/running-apps.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Pairing a phone over Wi-Fi with a QR code</caption>
+      <image>https://raw.githubusercontent.com/Aghabeiki/PhoneTray/main/docs/images/wifi-pairing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Settings</caption>
+      <image>https://raw.githubusercontent.com/Aghabeiki/PhoneTray/main/docs/images/settings.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-22">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

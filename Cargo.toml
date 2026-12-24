@@ -1,0 +1,65 @@
+[package]
+name = "phone-tray"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Aghabeiki/PhoneTray"
+description = "Linux tray app that opens your Android phone's apps in their own scrcpy windows"
+readme = "README.md"
+keywords = ["android", "scrcpy", "adb", "tray", "linux"]
+categories = ["gui"]
+# What a build needs, and the notices.
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE",
+    "/THIRD-PARTY-LICENSES",
+    "/src/**",
+    "/tools/gen_tray_icon.rs",
+    "/tests/support/fake_tool.rs",
+    "/tests/support/scratch.rs",
+    "/assets/catalog-helper.jar",
+    "/assets/phone-tray.png",
+]
+
+[dependencies]
+# No image codecs from iced; `image` below adds PNG only.
+iced = { version = "=0.13.1", features = ["image-without-codecs", "qr_code"] }
+image = { version = "=0.24.9", default-features = false, features = ["png"] }
+ksni = "=0.2.2"
+tokio = { version = "=1.44.2", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "io-std", "signal"] }
+serde = { version = "=1.0.217", features = ["derive"] }
+serde_json = "=1.0.135"
+base64 = "=0.22.1"
+thiserror = "=2.0.11"
+libdbus-sys = { version = "=0.2.7", features = ["vendored"] }
+libc = "=0.2.191"
+toml = { version = "=0.9.5", default-features = false, features = ["std", "parse", "display", "serde"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[[bin]]
+name = "gen-tray-icon"
+path = "tools/gen_tray_icon.rs"
+test = false
+
+[[bin]]
+name = "fake-phone-tool"
+path = "tests/support/fake_tool.rs"
+test = false
+
+[dev-dependencies]
+tokio = { version = "=1.44.2", features = ["test-util", "macros", "rt-multi-thread", "io-util", "sync", "time", "process"] }
+
+# ksni's code generator uses dbus in Cargo's build-dependency graph. Repeat the
+# vendored feature there so resolver v2 does not require a system D-Bus SDK.
+[build-dependencies]
+libdbus-sys = { version = "=0.2.7", features = ["vendored"] }
