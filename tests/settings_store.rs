@@ -78,6 +78,7 @@ fn toml_roundtrip() {
             key_repeat: false,
             ..phone_tray::model::DEFAULT_SCRCPY_OPTIONS
         },
+        check_for_updates: false,
     };
 
     let text = settings_to_toml(&settings);
@@ -293,6 +294,19 @@ fn layouts_default_when_absent_and_unknown_profile_is_rejected() {
     assert!(settings_from_toml(&format!("{old}tablet_dpi = 1\ntablet_dpi = 2\n")).is_err());
 }
 
+#[test]
+fn update_checks_are_on_unless_turned_off() {
+    let old = "width = 1080\nheight = 1920\ndpi = 420\nmax_fps = 60\n\
+               bitrate_mbps = 8\ncodec = \"h264\"\naudio = false\n";
+    assert!(settings_from_toml(old).unwrap().check_for_updates);
+    let off = settings_from_toml(&format!("{old}check_for_updates = false\n")).unwrap();
+    assert!(!off.check_for_updates);
+    assert_eq!(settings_from_toml(&settings_to_toml(&off)).unwrap(), off);
+    for bad in ["check_for_updates = \"no\"\n", "check_for_update = false\n"] {
+        assert!(settings_from_toml(&format!("{old}{bad}")).is_err(), "{bad}");
+    }
+}
+
 mod scrcpy_keys {
     use super::*;
     use phone_tray::model::{InputMode, DEFAULT_SCRCPY_OPTIONS};
@@ -402,7 +416,7 @@ mod compatibility {
         assert!(text.contains("codec = \"h264\"\n"));
         assert!(text.contains("audio = false\n"));
         assert!(text.contains("scrcpy_typing = \"auto\"\n"));
-        assert_eq!(text.lines().count(), 37, "every key written");
+        assert_eq!(text.lines().count(), 38, "every key written");
     }
 
     #[test]

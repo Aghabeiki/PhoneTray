@@ -183,7 +183,7 @@ impl Coordinator {
                 };
                 // Routine success stays short; details only when something
                 // was actually skipped.
-                let mut status = format!("{} apps", catalog.apps.len());
+                let mut status = counted(catalog.apps.len(), "app");
                 if catalog.skipped_records > 0 {
                     status.push_str(&format!(
                         " \u{00b7} {} could not be read",

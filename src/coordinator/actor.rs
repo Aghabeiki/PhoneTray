@@ -1,11 +1,6 @@
 use super::{
-    capabilities::capabilities,
-    catalog_flow,
-    jobs::Job,
-    screen::{send, RESTORE_TIMEOUT},
-    tool::Tool,
-    About, Command, Coordinator, PairingStatus, Programs, ScreenChange, View,
-    COORDINATOR_CLEANUP_TIMEOUT,
+    capabilities::capabilities, catalog_flow, jobs::Job, tool::Tool, About, Command, Coordinator,
+    PairingStatus, Programs, ScreenChange, View, COORDINATOR_CLEANUP_TIMEOUT,
 };
 use crate::{
     model::*,
@@ -37,6 +32,13 @@ impl Coordinator {
         for warning in [settings.warning, history.warning].into_iter().flatten() {
             view.warnings.push(warning.to_string());
         }
+        let update = programs.update.clone().map(|programs| {
+            super::update_flow::Updater::new(
+                programs,
+                &paths,
+                settings.value.get().check_for_updates,
+            )
+        });
         let (events, stream_rx) = mpsc::unbounded_channel();
         let streams = StreamManager::new(
             TokioRunner,
@@ -44,7 +46,8 @@ impl Coordinator {
             events,
             DEFAULT_PROCESS_LIMITS,
         );
-        Self {
+        let mut coordinator = Self {
+            update,
             paths,
             programs,
             view,
@@ -74,7 +77,9 @@ impl Coordinator {
             load: Default::default(),
             job_failures: Vec::new(),
             cleanup: CleanupTracker::new(),
-        }
+        };
+        coordinator.start_updates();
+        coordinator
     }
     /// Publish the view only if it differs from the last published one, so an
     /// idle coordinator neither allocates nor wakes the UI. Catalogs are
@@ -139,6 +144,9 @@ impl Coordinator {
                     self.poll.due_now();
                 }
                 self.window_open = open;
+                if !open {
+                    self.forget_power();
+                }
                 false
             }
             Command::Select(serial) => {
@@ -198,6 +206,22 @@ impl Coordinator {
                 self.view.pairing = None;
                 false
             }
+            Command::CheckForUpdates => {
+                self.check_for_updates_now();
+                false
+            }
+            Command::DismissUpdate => {
+                self.dismiss_update();
+                false
+            }
+            Command::OpenReleasePage => {
+                self.open_release_page();
+                false
+            }
+            Command::InstallUpdate => {
+                self.install_update();
+                false
+            }
             Command::Save(draft) => {
                 self.view.settings_error = None;
                 match settings_form::parse_and_validate(&draft) {
@@ -214,11 +238,13 @@ impl Coordinator {
                                 self.view.settings_error = Some(message);
                             }
                             Ok(()) => {
+                                let checked = self.settings.get().check_for_updates;
                                 self.settings = settings;
                                 self.view.settings = *settings.get();
                                 self.view.saved_revision += 1;
                                 self.view.status =
                                     "Saved. Applies to the next app you open.".into();
+                                self.update_setting_changed(checked);
                             }
                         }
                     }
@@ -290,7 +316,11 @@ impl Coordinator {
                 .flatten()
                 .map(tokio::time::Instant::from_std);
             // Or until a failed app-list load is to be tried again.
-            let wake = wake.into_iter().chain(self.load_due()).min();
+            let wake = wake
+                .into_iter()
+                .chain(self.load_due())
+                .chain(self.update_due())
+                .min();
             tokio::select! {
                 command = commands.recv() => match command {
                     None => break,
@@ -302,8 +332,8 @@ impl Coordinator {
                 },
                 Some(event) = self.stream_rx.recv() => match event {
                     // `view.active` is derived from the manager below. Each
-                    // start: the phone was just woken (and may have been woken
-                    // by hand since), so switch its screen off.
+                    // start: darken a phone we woke once, unless it sleeps by
+                    // then.
                     StreamEvent::Started { serial, .. } => {
                         let key = self.phone_key_of(&serial);
                         self.phone(&key).serial = Some(serial);
@@ -347,7 +377,12 @@ impl Coordinator {
             self.release_idle_phones();
             self.reconcile_screens();
             self.start_catalog();
+            self.check_for_updates_if_due();
             self.publish();
+            // A verified update stops Phone Tray exactly as Quit does.
+            if self.view.pending_update.is_some() {
+                break;
+            }
         }
         let screen_adb = self.tool(&self.programs.adb);
         self.quit.send_replace(true);
@@ -374,6 +409,8 @@ impl Coordinator {
                 tokio::time::timeout(COORDINATOR_CLEANUP_TIMEOUT / 2, async {
                     while let Some(result) = jobs.join_next().await {
                         match result {
+                            // Dropped at once: it holds a phone's lock.
+                            Ok(Job::ScreenState(..)) => {}
                             Ok(job) => finished.push(job),
                             Err(error) => failures.push(error.to_string()),
                         }
@@ -386,14 +423,8 @@ impl Coordinator {
             }
             // Phones in parallel; each phone's commands in order.
             let mut restores = JoinSet::new();
-            for (lock, commands) in self.release_all_phones() {
-                let adb = screen_adb.clone();
-                restores.spawn(async move {
-                    let _sending = lock.lock_owned().await;
-                    for args in &commands {
-                        let _ = send(&adb, args, RESTORE_TIMEOUT).await;
-                    }
-                });
+            for restore in self.release_all_phones() {
+                restores.spawn(restore.run(screen_adb.clone()));
             }
             let jobs = &mut self.jobs;
             tokio::join!(
@@ -413,12 +444,18 @@ impl Coordinator {
         })
         .await;
 
+        // A download cut short by Quit leaves nothing behind.
+        if self.update.is_some() && self.view.pending_update.is_none() {
+            crate::update::install::remove_staging(&self.paths.cache_dir);
+        }
+
         let mut errors = std::mem::take(&mut self.job_failures);
         match drained {
             Ok((join_failures, remaining)) => {
                 errors.extend(join_failures);
                 if remaining != 0 {
-                    errors.push(format!("{remaining} streams remain after cleanup"));
+                    let streams = counted(remaining, "stream");
+                    errors.push(format!("cleanup left {streams} running"));
                 } else {
                     // `quit` returning zero is the stream manager's explicit
                     // confirmation boundary.  This is not used on WaitFailed,
@@ -462,9 +499,18 @@ impl Coordinator {
             Job::Pairing(attempt, result) => self.on_pairing(attempt, result),
             Job::Launch(tag, req, result, prepared) => self.on_launch(tag, req, result, prepared),
             Job::ScreenDue(seq) => self.on_screen_due(seq),
+            Job::ScreenState(seq, answer, held) => self.on_screen_state(seq, answer, held),
+            Job::Slept(seq, result) => self.on_slept(seq, result),
             Job::ScreenOff(seq, result) => self.on_screen_off(seq, result),
             Job::Restored(seq, result) => self.carry_on_restore(seq, result),
-            Job::ScreenCancelled => {}
+            Job::TurnedOn(seq, done) => self.on_turned_on(seq, done),
+            Job::Power(seq, answer) => self.on_power(seq, answer),
+            Job::ScreenCancelled | Job::UpdateQuiet => {}
+            Job::UpdateChecked(answer) => self.on_update_checked(answer),
+            Job::UpdateDownloaded(version, done) => self.on_update_downloaded(version, done),
+            Job::UpdateStaged(version, staged) => self.on_update_staged(version, staged),
+            Job::ReleaseOpened(Ok(())) => {}
+            Job::ReleaseOpened(Err(message)) => self.view.report(About::Update, message),
         }
     }
 

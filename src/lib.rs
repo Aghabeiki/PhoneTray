@@ -14,3 +14,4 @@ pub mod stream;
 #[cfg(test)]
 #[path = "../tests/support/scratch.rs"]
 mod test_scratch;
+pub mod update;

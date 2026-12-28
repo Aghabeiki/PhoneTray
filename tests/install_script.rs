@@ -20,7 +20,11 @@ const ID: &str = "io.gitlab.amin_aghabeiki.PhoneTray";
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The real commands the scripts may use.
-const HOST_TOOLS: [&str; 20] = [
+const HOST_TOOLS: [&str; 24] = [
+    "awk",
+    "mktemp",
+    "sort",
+    "python3",
     "bash",
     "dirname",
     "basename",
@@ -108,13 +112,22 @@ case "$1 $2" in
 esac"#
             ),
         );
+        // The KConfig tools, logged and then stood in for.
+        let kconfig = sandbox.root("kconfig");
+        fs::create_dir_all(&kconfig).unwrap();
         for tool in ["kwriteconfig6", "kreadconfig6"] {
+            let stand_in = kconfig.join(tool);
+            fs::copy(repo("tests/support/kconfig_stand_in.py"), &stand_in).unwrap();
+            fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+            let stand_in = stand_in.display();
             script(
                 &bin.join(tool),
-                &format!("echo \"$*\" >> '{state}/{tool}.log'"),
+                &format!("echo \"$*\" >> '{state}/{tool}.log'\nexec '{stand_in}' \"$@\""),
             );
         }
-        script(&bin.join("dbus-send"), "exit 0");
+        sandbox.kwin("6.8.4");
+        // No KWin is running; a reload has nothing to reach either.
+        script(&bin.join("dbus-send"), "exit 1");
         fs::create_dir_all(sandbox.root(home)).unwrap();
         fs::write(sandbox.root("home-name"), home).unwrap();
         sandbox.release();
@@ -127,6 +140,13 @@ esac"#
 
     fn home(&self) -> PathBuf {
         self.root(&fs::read_to_string(self.root("home-name")).unwrap())
+    }
+
+    fn kwin(&self, version: &str) {
+        script(
+            &self.root("bin/kwin_wayland"),
+            &format!("echo 'kwin {version}'"),
+        );
     }
 
     fn scrcpy(&self, options: Option<&str>) {
@@ -864,4 +884,45 @@ fn a_program_this_script_did_not_put_there_is_kept_aside() {
     sandbox.installs(&["--bin", sandbox.at(BINARY).to_str().unwrap()]);
     assert_eq!(sandbox.read(BINARY), "mine\n");
     assert!(backups(&sandbox).is_empty());
+}
+
+const KWIN_RULES: &str = ".config/kwinrulesrc";
+
+#[test]
+fn an_unsupported_kwin_skips_only_the_rule_and_says_so() {
+    let sandbox = Sandbox::new();
+    sandbox.kwin("6.9.0");
+    sandbox.put(KWIN_RULES, "[General]\nOrder=a\n\n[a]\nk=v\n");
+    let run = sandbox.installs(&[]);
+    for path in INSTALLED {
+        assert!(sandbox.at(path).is_file(), "{path}: {}", run.out);
+    }
+    for words in ["found KWin 6.9.0", "normal window", "not touched"] {
+        assert!(run.out.contains(words), "{words}: {}", run.out);
+    }
+    assert!(!run.out.contains("Could not"), "{}", run.out);
+
+    let run = sandbox.installs(&["--uninstall"]);
+    assert!(
+        run.out.contains("Phone Tray popup") && run.out.contains("Window Rules"),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("Could not"), "{}", run.out);
+    assert!(!sandbox.at(BINARY).exists());
+    assert_eq!(sandbox.read(KWIN_RULES), "[General]\nOrder=a\n\n[a]\nk=v\n");
+    assert_eq!(sandbox.log("kwriteconfig6.log"), "");
+}
+
+#[test]
+fn plasma_5_is_told_that_the_rule_is_skipped() {
+    let sandbox = Sandbox::new();
+    for tool in ["kwin_wayland", "kwriteconfig6", "kreadconfig6"] {
+        fs::remove_file(sandbox.root(&format!("bin/{tool}"))).unwrap();
+    }
+    script(&sandbox.root("bin/kwin_x11"), "echo 'kwin 5.27.11'");
+    let run = sandbox.installs(&[]);
+    assert!(run.out.contains("found KWin 5.27.11"), "{}", run.out);
+    assert!(!sandbox.at(KWIN_RULES).exists());
+    assert!(sandbox.at(BINARY).is_file());
 }

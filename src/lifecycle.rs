@@ -28,6 +28,8 @@ pub enum WindowState {
 pub enum TrayMessage {
     Open,
     Settings,
+    /// Show the window with the newer release, even if it was dismissed.
+    ShowUpdate,
     Quit,
 }
 
@@ -89,7 +91,7 @@ impl Lifecycle {
     /// Handle a typed tray message (see above).
     pub fn on_tray_message(&mut self, msg: TrayMessage) {
         match msg {
-            TrayMessage::Open | TrayMessage::Settings => {
+            TrayMessage::Open | TrayMessage::Settings | TrayMessage::ShowUpdate => {
                 if !self.quitting && self.window == WindowState::Closed {
                     self.window = if self.tray == TrayStatus::Failed {
                         WindowState::FallbackOpen

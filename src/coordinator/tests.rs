@@ -16,6 +16,7 @@ pub(super) fn coordinator() -> (Coordinator, crate::test_scratch::Scratch) {
             adb: "/definitely-not-adb".into(),
             scrcpy: "/definitely-not-scrcpy".into(),
             helper: root.join("helper.jar"),
+            update: None,
         },
         views,
     );

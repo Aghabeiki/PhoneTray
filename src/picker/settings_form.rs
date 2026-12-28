@@ -40,6 +40,7 @@ pub struct SettingsDraft {
     /// The scrcpy options. Their number fields are edited as the
     /// `wifi_*` text above and replaced from them on Save.
     pub scrcpy: ScrcpyOptions,
+    pub check_for_updates: bool,
 }
 
 impl SettingsDraft {
@@ -112,6 +113,7 @@ pub fn draft_from_settings(s: &Settings) -> SettingsDraft {
         audio: s.audio,
         profile: s.profile,
         scrcpy: s.scrcpy,
+        check_for_updates: s.check_for_updates,
     };
     for d in &NUMERIC_FIELDS {
         draft.set_text(d.field, (d.get)(s).to_string());
@@ -181,6 +183,7 @@ pub fn parse_and_validate(draft: &SettingsDraft) -> Result<ValidSettings, Vec<Dr
         audio: draft.audio,
         profile: draft.profile,
         scrcpy: draft.scrcpy,
+        check_for_updates: draft.check_for_updates,
         ..DEFAULT_SETTINGS
     };
     let mut errors: Vec<DraftFieldError> = Vec::new();

@@ -44,6 +44,14 @@ impl App {
             self.save_attempted = false;
             self.tab = Tab::Settings;
         }
+        if message == TrayMessage::ShowUpdate {
+            self.show_dismissed_update = true;
+            // Settings shows the release itself, and keeps its draft.
+            if self.tab == Tab::Pairing {
+                self.send(Command::CancelPairing);
+                self.tab = Tab::Picker;
+            }
+        }
         self.lifecycle.on_tray_message(message);
         if !was_open && self.lifecycle.window_is_open() {
             return self.open_window();

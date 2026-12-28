@@ -1,8 +1,7 @@
 use super::{
     discovery::{current_user, discover},
     jobs::{Job, Prepared},
-    screen::{locked, screen_control, send},
-    tool::checked,
+    screen::{locked, screen_control, wake_for_launch},
     About, Coordinator,
 };
 use crate::{
@@ -20,6 +19,10 @@ impl Coordinator {
     /// the validation and creation of the revalidation job are one atomic
     /// coordinator turn, so a queued command cannot be retargeted meanwhile.
     pub(super) fn open_tagged(&mut self, tag: crate::model::RequestTag, package: String) {
+        if self.update_step() != super::UpdateStep::Idle {
+            self.reject_open("Phone Tray is updating. Open apps once it has restarted.");
+            return;
+        }
         if self.view.launching {
             self.reject_open("Another app is still opening. Try again in a moment.");
             return;
@@ -72,9 +75,8 @@ impl Coordinator {
         }
         let limit = self.settings.get().max_apps_per_phone;
         if self.streams.active_count_for(&phone_key) >= limit as usize {
-            self.reject_open(&format!(
-                "This phone already has {limit} apps open. Stop one first, or raise the limit in Settings."
-            ));
+            let reached = LaunchError::AppLimit { limit };
+            self.reject_open(&reached.to_string());
             return;
         }
 
@@ -115,11 +117,11 @@ impl Coordinator {
         self.serial_key.insert(serial.clone(), key.clone());
         let phone = self.phone(&key);
         phone.cancel_restore();
+        phone.forget_question();
         let phone_lock = phone.lock.clone();
         phone.hold.get_or_insert_with(Default::default).preparing = true;
-        let probe = options.screen_off && phone.control.is_none();
-        // The phone's state before its first app: what to go back to later.
-        let first = !self.streams.is_active(&key);
+        // Whatever the setting: the card's button needs it too.
+        let probe = phone.control.is_none();
         self.jobs.spawn(async move {
             let mut prepared = Prepared::default();
             let result = async {
@@ -137,28 +139,13 @@ impl Coordinator {
                     if probe {
                         prepared.control = screen_control(&adb, &serial, cancel.clone()).await;
                     }
-                    // An asleep phone shows nothing on the app's display: wake
-                    // it (not unlock) first; the screen goes dark again once
-                    // the app is open. Best effort: a failure only means the
-                    // user may have to wake the phone. Not before a sleep or
-                    // screen command still on its way has arrived.
+                    // Not before a sleep or screen command still on its way
+                    // has arrived.
                     let _waking = locked(&phone_lock, &mut cancel.clone())
                         .await
                         .ok_or("Launch cancelled.")?;
-                    let mut awake = None;
-                    if first {
-                        if let Ok(args) = phone::adb_wakefulness_args(&serial) {
-                            awake = checked(&adb, &args, DISCOVERY_TIMEOUT, cancel.clone())
-                                .await
-                                .ok()
-                                .and_then(|text| phone::parse_awake(&text));
-                        }
-                    }
                     if options.keep_awake && !*cancel.borrow() {
-                        if let Ok(args) = phone::adb_wake_args(&serial) {
-                            prepared.woke = awake == Some(false);
-                            let _ = send(&adb, &args, DISCOVERY_TIMEOUT).await;
-                        }
+                        wake_for_launch(&adb, &serial, cancel.clone(), &mut prepared).await;
                     }
                 }
                 Ok(LaunchContext {
@@ -224,9 +211,14 @@ impl Coordinator {
         // may start nothing.
         phone.serial.get_or_insert_with(|| serial.to_owned());
         phone.control = found.control.or(phone.control);
+        phone.forget_question();
+        if found.wake_sent {
+            phone.woken();
+        }
         let hold = phone.hold.get_or_insert_with(Default::default);
         hold.preparing = false;
-        hold.woke |= found.woke;
+        let kept = std::mem::take(&mut hold.kept);
+        hold.woke |= found.woke && !kept;
         key
     }
 
@@ -245,8 +237,9 @@ impl Coordinator {
         req.target.history_key = key.clone();
         // Phones without `cmd display power-off`: scrcpy switches the screen
         // off with the phone's first app (when this scrcpy has the option).
-        // Only over Wi-Fi.
-        req.target.turn_screen_off = self.settings.get().scrcpy.screen_off
+        // Only over Wi-Fi, and only while our wake of the phone still counts.
+        req.target.turn_screen_off = self.ours_to_put_back(&key)
+            && self.settings.get().scrcpy.screen_off
             && pairing::is_wireless_serial(&req.target.serial)
             && self.phone(&key).control == Some(phone::ScreenControl::Scrcpy)
             && self.scrcpy_flags.contains("--turn-screen-off")
@@ -267,6 +260,8 @@ impl Coordinator {
         let changed =
             ctx.current_user != Some(req.user) || ctx.device_state != Some(DeviceState::Authorized);
         let serial = req.target.serial.clone();
+        let package = req.target.package.clone();
+        let dark = req.target.turn_screen_off;
         // No await between this fresh context and process construction/spawn.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -277,7 +272,17 @@ impl Coordinator {
             .launch(req, ctx, &self.settings, &mut self.view.history, now)
         {
             Ok(_) => {
-                self.phone(&key).serial = Some(serial);
+                // What `streams.launch` built the command from.
+                let keep_active = self.settings.get().scrcpy.keep_awake;
+                let phone = self.phone(&key);
+                if keep_active {
+                    phone.timing_out.remove(&package);
+                } else {
+                    phone.timing_out.insert(package);
+                }
+                phone.serial = Some(serial);
+                phone.scrcpy_dark |= dark;
+                self.settle_wake(&key);
                 self.take_over_screen(&key);
                 if let Err(e) = history::save_history(&self.paths, &self.view.history) {
                     self.view.report(

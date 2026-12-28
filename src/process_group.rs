@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -240,6 +241,34 @@ pub fn spawn_owned_group(
         .map_err(OwnedSpawnError::Io)?;
     let pgid = child.id().ok_or(OwnedSpawnError::NoPid)?;
     Ok((child, pgid))
+}
+
+/// Start a program that hands over to something that must outlive us
+/// (`xdg-open` starting a browser): its own group, never signalled, reaped by
+/// tokio. Fails only if it does not start or exits unsuccessfully within
+/// `wait`.
+pub async fn run_detached(program: &OsStr, args: &[String], wait: Duration) -> io::Result<()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(false)
+        .spawn()?;
+    match tokio::time::timeout(wait, child.wait()).await {
+        Ok(status) => match status?.success() {
+            true => Ok(()),
+            false => Err(io::Error::other("it exited with an error")),
+        },
+        Err(_) => Ok(()),
+    }
+}
+
+/// Replace this process with `program`. Returns only if that failed.
+pub fn exec_program(program: &Path, args: &[String]) -> io::Error {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new(program).args(args).exec()
 }
 
 /// Read at most `max` bytes; more than that is an error, never truncation.

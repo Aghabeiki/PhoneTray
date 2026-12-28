@@ -17,12 +17,13 @@ use iced::{
     Alignment, Element, Length, Padding, Task,
 };
 use phone_tray::{
+    coordinator::UpdateStep,
     lifecycle::TRAY_TITLE,
-    model::{Device, DeviceState, ProfileKind},
+    model::{counted, Device, DeviceState, ProfileKind},
     phone::connection_kinds,
     picker::{
         apps::{matches_query, orientation_hint, supports_profile},
-        devices::{device_options, state_hint},
+        devices::{device_options, screen_line, state_hint},
     },
     settings::sanitize_display_text,
     storage::history::split_apps,
@@ -171,9 +172,11 @@ impl App {
         let limit = self.view.settings.max_apps_per_phone as usize;
         (open >= limit).then(|| {
             if open == limit {
-                format!("{open} of {limit} apps open. Stop one to open another.")
+                let apps = counted(limit, "app");
+                format!("{open} of {apps} open. Stop one to open another.")
             } else {
-                format!("{open} apps open, the limit is {limit}. Stop some to open another.")
+                let apps = counted(open, "app");
+                format!("{apps} open, the limit is {limit}. Stop some to open another.")
             }
         })
     }
@@ -211,6 +214,7 @@ impl App {
         let can_open = open_count < self.view.settings.max_apps_per_phone as usize
             && self.view.catalog_current
             && !self.view.launching
+            && self.view.update.step == UpdateStep::Idle
             && self.view.ready;
         Some((phone_key, can_open))
     }
@@ -380,7 +384,12 @@ impl App {
             .spacing(4)
             .align_y(Alignment::Center);
 
-        let mut picker = column![header, phone, search, self.profile_switch()].spacing(SPACING);
+        let mut picker = column![header]
+            .push_maybe(self.update_banner())
+            .push(phone)
+            .push(search)
+            .push(self.profile_switch())
+            .spacing(SPACING);
         if let Some(line) = self.limit_line() {
             picker = picker.push(container(text(line).size(12).color(ui::ORANGE)).padding([0, 4]));
         }
@@ -598,21 +607,24 @@ impl App {
                 .map(|d| phone_name(&d.label))
                 .or_else(|| self.phone_labels.get(key).cloned())
                 .unwrap_or_else(|| key.clone());
-            // One line per phone, with its own screen where it can be switched.
-            let controllable = self.view.screen_controllable.contains(key);
-            let off = self.view.screen_off.contains(key);
-            let title = match (controllable, off) {
-                (false, _) => phone,
-                (true, false) => format!("{phone} \u{00b7} screen on"),
-                (true, true) => format!("{phone} \u{00b7} screen off"),
+            // One line per phone, with its own screen where that is known.
+            let (state, action) = screen_line(
+                self.view.asleep.contains(key),
+                self.view.screen_off.contains(key),
+                self.view.screen_on.contains(key),
+                self.view.screen_controllable.contains(key),
+            );
+            let title = match state {
+                Some(state) => format!("{phone} \u{00b7} {state}"),
+                None => phone,
             };
             rows = rows.push(
                 row![one_line(text(title).color(ui::SECONDARY), 11)]
-                    .push_maybe(controllable.then(|| {
-                        button(text(if off { "Turn on" } else { "Turn off" }).size(12))
+                    .push_maybe(action.map(|(label, off)| {
+                        button(text(label).size(12))
                             .padding([1, 8])
                             .style(ui::card_button)
-                            .on_press(Message::PhoneScreen(key.clone(), !off))
+                            .on_press(Message::PhoneScreen(key.clone(), off))
                     }))
                     .align_y(Alignment::Center),
             );

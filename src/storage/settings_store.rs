@@ -67,6 +67,7 @@ struct ConfigFile {
     scrcpy_mouse: Option<InputMode>,
     scrcpy_mouse_clicks: Option<MouseClicks>,
     scrcpy_typing: Option<Typing>,
+    check_for_updates: Option<bool>,
 }
 
 impl From<&Settings> for ConfigFile {
@@ -110,6 +111,7 @@ impl From<&Settings> for ConfigFile {
             scrcpy_mouse: Some(o.mouse),
             scrcpy_mouse_clicks: Some(o.mouse_clicks),
             scrcpy_typing: Some(o.typing),
+            check_for_updates: Some(s.check_for_updates),
         }
     }
 }
@@ -164,6 +166,7 @@ impl From<ConfigFile> for Settings {
                 mouse_clicks: f.scrcpy_mouse_clicks.unwrap_or(o.mouse_clicks),
                 typing: f.scrcpy_typing.unwrap_or(o.typing),
             },
+            check_for_updates: f.check_for_updates.unwrap_or(d.check_for_updates),
         }
     }
 }

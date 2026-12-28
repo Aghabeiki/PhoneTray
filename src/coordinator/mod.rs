@@ -7,6 +7,7 @@ use crate::{
     process_group::CleanupTracker,
     storage,
     stream::{process::TokioRunner, session::StreamManager},
+    update::install::{self, PendingUpdate},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,16 +31,20 @@ mod screen;
 #[cfg(test)]
 mod tests;
 mod tool;
+mod update_flow;
 
 pub use capabilities::scrcpy_help_flags;
 use jobs::Job;
 pub use pairing_flow::PAIRING_SCAN_TIMEOUT;
+pub use update_flow::{AvailableUpdate, UpdatePrograms, UpdateStep, UpdateView};
 
 #[derive(Debug, Clone)]
 pub struct Programs {
     pub adb: PathBuf,
     pub scrcpy: PathBuf,
     pub helper: PathBuf,
+    /// `None` leaves updates out entirely.
+    pub update: Option<UpdatePrograms>,
 }
 impl Programs {
     /// Extract the compile-time bundle, never search the working directory or PATH for a JAR.
@@ -56,6 +61,9 @@ impl Programs {
             adb: "adb".into(),
             scrcpy: "scrcpy".into(),
             helper,
+            update: Some(UpdatePrograms::host(std::env::current_exe().ok().and_then(
+                |exe| install::managed_install(|key| std::env::var_os(key), &exe),
+            ))),
         })
     }
 }
@@ -79,6 +87,14 @@ pub enum Command {
     Save(Box<SettingsDraft>),
     /// Select the display profile used by later launches (persisted).
     SetProfile(ProfileKind),
+    /// Ask GitHub for a newer release now.
+    CheckForUpdates,
+    /// Hide the banner for the version shown (also after a restart).
+    DismissUpdate,
+    /// Open the newer release's page in the browser.
+    OpenReleasePage,
+    /// Download, verify and install the newer release, then start it.
+    InstallUpdate,
     /// Show a fresh Wi-Fi pairing QR code and wait for the phone to scan it.
     StartQrPairing,
     /// Pair using the IP:port and 6-digit code shown on the phone.
@@ -91,8 +107,9 @@ pub enum Command {
     /// Disconnect every Wi-Fi connection of the selected phone. Does not
     /// unpair it (pairing lives on the phone).
     RemoveWifi,
-    /// Switch a streaming phone's own screen off (`off`) or give it back to
-    /// Android (it comes on). `phone_key` is `Device::phone_key`.
+    /// Darken a streaming phone's own screen (`off`: put it to sleep, or
+    /// switch the panel off) or give it back and wake it. `phone_key` is
+    /// `Device::phone_key`.
     SetPhoneScreen {
         phone_key: String,
         off: bool,
@@ -157,6 +174,15 @@ pub struct View {
     pub screen_controllable: BTreeSet<String>,
     /// Phones whose screen Phone Tray has switched off.
     pub screen_off: BTreeSet<String>,
+    /// Phones with a running app whose own screen sleeps or dozes.
+    pub asleep: BTreeSet<String>,
+    /// What is known about newer releases.
+    pub update: UpdateView,
+    /// A verified release to install once shutdown is confirmed.
+    pub pending_update: Option<PendingUpdate>,
+    /// Phones with a running app known to be awake with the screen Android's.
+    /// A phone in none of these three sets has no known state.
+    pub screen_on: BTreeSet<String>,
 }
 
 /// What a problem is about, which decides when it is over. In order of
@@ -167,6 +193,8 @@ pub enum About {
     Startup,
     /// Something the user asked for: over at their next request.
     Action,
+    /// Installing or showing an update: over at the next try.
+    Update,
     /// Phone Tray's own care for a phone's screen: over once that works.
     Screen(ScreenChange),
     /// Listing the phones: over once a listing works again.
@@ -239,6 +267,10 @@ impl Default for View {
             pairing: None,
             screen_controllable: BTreeSet::new(),
             screen_off: BTreeSet::new(),
+            asleep: BTreeSet::new(),
+            screen_on: BTreeSet::new(),
+            update: UpdateView::default(),
+            pending_update: None,
         }
     }
 }
@@ -290,6 +322,7 @@ struct Coordinator {
     /// Incremented per pairing attempt; results of older attempts are ignored.
     pairing_attempt: u64,
     catalog_busy: bool,
+    update: Option<update_flow::Updater>,
     /// The app-list load that is due.
     load: catalog_flow::Load,
     /// Join failures are retained until shutdown: a runtime whose task panicked

@@ -158,6 +158,7 @@ impl Coordinator {
         self.follow_selected_phone();
         if !failed {
             self.retry_give_backs();
+            self.ask_power();
             self.view.resolve(super::About::Listing);
         }
         // Keep a lost serial selected: a subsequent poll must not silently select another phone.

@@ -118,19 +118,22 @@ pub struct ScrcpyOptions {
     pub flex_phone: bool,
     pub flex_tablet: bool,
     pub flex_desktop: bool,
-    /// `--keep-active`: keep the app's virtual display awake while the phone's
-    /// own screen is off (scrcpy reports user activity for that display only;
-    /// no phone setting changes). Without it the app display times out with
-    /// the phone and the window goes black. Phone Tray also wakes the phone
+    /// `--keep-active`: keep the app's virtual display awake (scrcpy reports
+    /// user activity for that display only; no phone setting changes). The
+    /// phone's own screen still follows its timeout: the app display is in a
+    /// power group of its own. Without it the app display times out with the
+    /// phone and the window goes black. Phone Tray also wakes a sleeping phone
     /// (without unlocking it) before opening an app when this is on.
     pub keep_awake: bool,
-    /// Switch the phone's own screen off while it streams. The phone stays
-    /// awake (with `keep_awake`) and locked, and the app keeps running on its
-    /// own display. Phone Tray switches it off after the first app opens and
-    /// back after the last one closes (`cmd display power-off` / `power-reset`
-    /// on Android 15+; scrcpy's `--turn-screen-off` on the first app before).
-    /// Only the panel's power changes, no setting. Applies to Wi-Fi streams
-    /// only; over USB the panel is never switched off.
+    /// Darken the own screen of a phone Phone Tray woke while it streams; the
+    /// app keeps running on its own display. An awake phone is left alone. On
+    /// Android 15+ Phone Tray puts the woken phone to sleep once after an app
+    /// opens (it locks as usual). Where that is not known to leave the app
+    /// running it sends `cmd display power-off` once instead, and
+    /// `power-reset` after the last app closes. Older Android: scrcpy's
+    /// `--turn-screen-off` on the first app, while our wake still counts. No
+    /// setting on the phone changes.
+    /// Wi-Fi streams only; over USB nothing is darkened.
     pub screen_off: bool,
     /// Copy and paste between computer and phone. Off by default: we pass
     /// `--no-clipboard-autosync` unless this is on.
@@ -278,6 +281,8 @@ pub struct Settings {
     pub profile: ProfileKind,
     /// Options passed to scrcpy.
     pub scrcpy: ScrcpyOptions,
+    /// Look for a newer release once a day; nothing is installed unasked.
+    pub check_for_updates: bool,
 }
 
 impl Settings {
@@ -314,6 +319,7 @@ pub const DEFAULT_SETTINGS: Settings = Settings {
     },
     profile: ProfileKind::Phone,
     scrcpy: DEFAULT_SCRCPY_OPTIONS,
+    check_for_updates: true,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -852,12 +858,19 @@ pub struct LaunchContext {
     pub catalog_current: bool,
 }
 
+/// A count with its noun: "1 app", "2 apps".
+pub fn counted(count: usize, noun: &str) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{s}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LaunchError {
     #[error("That app is already open.")]
     AlreadyStreaming,
     #[error(
-        "This phone already has {limit} apps open. Stop one first, or raise the limit in Settings."
+        "This phone already has {} open. Stop one first, or raise the limit in Settings.",
+        counted(*limit as usize, "app")
     )]
     AppLimit { limit: u32 },
     #[error("The phone is not connected. Reconnect it and try again.")]

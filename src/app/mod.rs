@@ -5,13 +5,14 @@
 //! where it appears; `scripts/kwin-rule.sh` installs a KWin rule for the
 //! `io.gitlab.amin_aghabeiki.PhoneTray` app id that places it under the mouse (at the tray icon) and
 //! keeps it above other windows.
-use crate::tray::{self, TrayEvent, TrayReceiver};
+use crate::tray::{self, TrayEvent, TrayHandle, TrayReceiver};
 use crate::ui;
 mod glyph;
 mod pairing;
 mod picker;
 mod popup;
 mod settings;
+mod updates;
 mod widgets;
 use widgets::{close_button, dismissible_notice, notice, phone_name};
 
@@ -65,6 +66,13 @@ pub struct App {
     lifecycle: Lifecycle,
     tray_failure: Option<String>,
     tray_receiver: TrayReceiver,
+    tray: TrayHandle,
+    /// The newer version the tray menu offers.
+    tray_update: Option<String>,
+    /// "Update" was pressed while apps run: ask before closing them.
+    confirm_update: bool,
+    /// The tray item asked for the banner, also a dismissed one.
+    show_dismissed_update: bool,
     window: Option<window::Id>,
     tab: Tab,
     search: String,
@@ -154,6 +162,16 @@ pub enum Message {
     RemoveWifi,
     Open(String),
     Stop(String, String),
+    /// "Update": install the newer release, asking first if apps run.
+    Update,
+    /// "Close apps & update".
+    ConfirmUpdate,
+    CancelUpdate,
+    DismissUpdate,
+    OpenRelease,
+    CheckForUpdates,
+    /// The "Check for updates" switch (not saved until Save).
+    CheckUpdates(bool),
     /// Switch a streaming phone's own screen off (`true`) or on.
     PhoneScreen(String, bool),
     Quit,
@@ -162,7 +180,11 @@ pub enum Message {
 }
 impl App {
     pub fn new(bridge: Bridge) -> (Self, Task<Message>) {
-        Self::with_tray(bridge, tray::start())
+        let (receiver, handle) = tray::start();
+        let (mut app, task) = Self::with_tray(bridge, receiver);
+        app.tray = handle;
+        app.offer_update_in_tray();
+        (app, task)
     }
 
     /// Build the app around an existing tray event receiver, so tests never
@@ -174,6 +196,10 @@ impl App {
                 lifecycle: Lifecycle::new(),
                 tray_failure: None,
                 tray_receiver,
+                tray: TrayHandle::default(),
+                tray_update: None,
+                confirm_update: false,
+                show_dismissed_update: false,
                 window: None,
                 tab: Tab::Picker,
                 search: String::new(),
@@ -302,8 +328,11 @@ impl App {
                 // and turned into a non-zero exit by main; keeping the window on
                 // "Stopping…" forever would only leave a dead UI behind.
                 if view.stopped
-                    || (self.lifecycle.quit_requested() && view.shutdown_error.is_some())
+                    || ((self.lifecycle.quit_requested() || view.pending_update.is_some())
+                        && view.shutdown_error.is_some())
                 {
+                    // Kept, so that Quit knows there is nobody left to ask.
+                    self.view = view;
                     return iced::exit();
                 }
                 // Icons were decoded and masked off the UI thread; only wrap the
@@ -348,6 +377,9 @@ impl App {
                     }
                 }
                 self.view = view;
+                // A question about apps that are gone is not asked later.
+                self.confirm_update = self.confirming_update();
+                self.offer_update_in_tray();
                 return task;
             }
             Message::SearchChanged(value) => {
@@ -444,6 +476,20 @@ impl App {
                     self.send(Command::OpenTagged { tag, package });
                 }
             }
+            Message::Update => self.ask_to_update(),
+            Message::ConfirmUpdate => {
+                self.confirm_update = false;
+                self.send(Command::InstallUpdate);
+            }
+            Message::CancelUpdate => self.confirm_update = false,
+            Message::DismissUpdate => {
+                self.show_dismissed_update = false;
+                self.confirm_update = false;
+                self.send(Command::DismissUpdate);
+            }
+            Message::OpenRelease => self.send(Command::OpenReleasePage),
+            Message::CheckForUpdates => self.send(Command::CheckForUpdates),
+            Message::CheckUpdates(value) => self.settings.check_for_updates = value,
             Message::PhoneScreen(phone_key, off) => {
                 self.send(Command::SetPhoneScreen { phone_key, off })
             }
@@ -454,7 +500,11 @@ impl App {
                     let command = match self.commands.try_send(Command::Quit) {
                         Ok(()) => return Task::done(Message::QuitSent),
                         Err(mpsc::error::TrySendError::Full(command)) => command,
-                        Err(mpsc::error::TrySendError::Closed(_)) => return Task::none(),
+                        // Nobody left to stop: leave at once.
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            let ended = self.view.stopped || self.view.shutdown_error.is_some();
+                            return if ended { iced::exit() } else { Task::none() };
+                        }
                     };
                     let sender = self.commands.clone();
                     // Await queue capacity; Quit must never be lost to a full intent queue.

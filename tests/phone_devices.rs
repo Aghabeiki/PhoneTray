@@ -429,19 +429,10 @@ mod screen_control {
 
     #[test]
     fn commands_are_exact_and_reject_bad_serials() {
-        use phone_tray::phone::{adb_sleep_args, adb_wakefulness_args};
+        use phone_tray::phone::adb_sleep_args;
         assert_eq!(
             adb_sleep_args("SER1").unwrap(),
             ["-s", "SER1", "shell", "input", "keyevent", "KEYCODE_SLEEP"]
-        );
-        assert_eq!(
-            adb_wakefulness_args("SER1").unwrap(),
-            [
-                "-s",
-                "SER1",
-                "shell",
-                "dumpsys power | grep -m1 mWakefulness="
-            ]
         );
         assert!(adb_sleep_args("-x").is_err());
         assert_eq!(
@@ -524,5 +515,105 @@ mod poll_gate_now_and_interval {
             gate.finish(true, start);
             assert!(!gate.try_begin(start), "reset={reset}");
         }
+    }
+}
+
+mod power_groups {
+    use phone_tray::phone::{adb_power_args, parse_asleep, parse_other_awake};
+
+    /// The shape measured on Android 16, filtered as the phone's `grep` does.
+    fn groups(phone: u8, app: u8, app_first: bool) -> String {
+        let own = format!("    groupId: 0\n      mWakefulness={phone}\n");
+        let display = format!("    groupId: 7\n      mWakefulness={app}\n");
+        let (a, b) = if app_first {
+            (display, own)
+        } else {
+            (own, display)
+        };
+        // The global line says awake if any group is.
+        format!("  mWakefulness=Awake\n    powerGroupId=0\n{a}{b}    powerGroupId: 0\n")
+    }
+
+    #[test]
+    fn the_phones_own_group_decides_whatever_the_order() {
+        for app_first in [false, true] {
+            for (number, asleep) in [(0, true), (1, false), (2, false), (3, true)] {
+                let app = if asleep { 1 } else { 0 };
+                assert_eq!(
+                    parse_asleep(&groups(number, app, app_first)),
+                    Some(asleep),
+                    "{number} {app_first}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn older_android_without_group_blocks_uses_the_global_line() {
+        assert_eq!(parse_asleep("  mWakefulness=Awake\n"), Some(false));
+        assert_eq!(parse_asleep("  mWakefulness=Asleep\n"), Some(true));
+        assert_eq!(parse_asleep("  mWakefulness=Dozing\n"), Some(true));
+        assert_eq!(
+            parse_asleep("  mWakefulness=Asleep\n    powerGroupId: 0\n"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_unknown() {
+        for text in [
+            "",
+            "mWakefulness=Weird\n",
+            // Groups are listed, but not the phone's own or not its state.
+            "mWakefulness=Awake\ngroupId: 7\nmWakefulness=1\n",
+            "mWakefulness=Awake\ngroupId: 0\n",
+            "mWakefulness=Awake\ngroupId: 0\ngroupId: 7\nmWakefulness=1\n",
+            "mWakefulness=Awake\ngroupId: 0\nmWakefulness=9\n",
+        ] {
+            assert_eq!(parse_asleep(text), None, "{text:?}");
+        }
+        // Bounded: what follows a flood of lines is not read.
+        let flood = "x\n".repeat(10_000) + "groupId: 0\nmWakefulness=0\n";
+        assert_eq!(parse_asleep(&flood), None);
+    }
+
+    #[test]
+    fn another_awake_group_is_told_from_the_phones_own() {
+        // Measured shape: the phone's own screen asleep, the app's awake.
+        let asleep = "mWakefulness=Awake\ngroupId: 0\nmWakefulness=3\ngroupId: 7\nmWakefulness=1\n";
+        assert!(parse_other_awake(asleep));
+        for app_first in [false, true] {
+            assert!(parse_other_awake(&groups(1, 1, app_first)));
+            assert!(parse_other_awake(&groups(1, 2, app_first)));
+            assert!(!parse_other_awake(&groups(1, 0, app_first)));
+            assert!(!parse_other_awake(&groups(1, 3, app_first)));
+        }
+        for text in [
+            "",
+            "mWakefulness=Awake\n",
+            "mWakefulness=Awake\ngroupId: 0\nmWakefulness=1\n",
+            "groupId: 7\n",
+            "groupId: x\nmWakefulness=1\n",
+            // A later line is not the group's state.
+            "groupId: 7\nmWakefulness=0\nmWakefulness=1\n",
+        ] {
+            assert!(!parse_other_awake(text), "{text:?}");
+        }
+        let flood = "x\n".repeat(10_000) + "groupId: 7\nmWakefulness=1\n";
+        assert!(!parse_other_awake(&flood));
+    }
+
+    #[test]
+    fn the_question_is_a_fixed_string() {
+        assert_eq!(
+            adb_power_args("phone1").unwrap(),
+            [
+                "-s",
+                "phone1",
+                "shell",
+                "dumpsys power | grep -E 'mWakefulness=|groupId'"
+            ]
+        );
+        assert!(adb_power_args("-x").is_err());
     }
 }

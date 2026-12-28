@@ -1,10 +1,11 @@
 use super::*;
-use phone_tray::coordinator::{About, PairingStatus, PairingView};
+use phone_tray::coordinator::{About, AvailableUpdate, PairingStatus, PairingView, UpdateStep};
 use phone_tray::lifecycle::TrayMessage;
 use phone_tray::model::{
     AppEntry, CatalogResult, Device, DeviceState, Generation, Orientation, RequestTag, UserId,
     DEFAULT_SETTINGS,
 };
+use phone_tray::update::install::PendingUpdate;
 
 struct Harness {
     app: App,
@@ -945,4 +946,172 @@ fn a_close_request_hides_only_what_may_be_hidden() {
     let window = focused_window(&mut h);
     assert!(has_work(h.app.update(Message::Hide(window))));
     assert!(!crate::app::popup::window_settings().exit_on_close_request);
+}
+
+fn newer(h: &mut Harness, can_install: bool) {
+    let _ = runtime(h, |v| {
+        v.update.available = Some(AvailableUpdate {
+            version: "9.0.0".into(),
+            can_install,
+        });
+        v.update.checked = true;
+    });
+}
+
+fn sent(h: &mut Harness) -> Vec<Command> {
+    std::iter::from_fn(|| h.commands.try_recv().ok())
+        .filter(|c| !matches!(c, Command::SetWindowOpen(_)))
+        .collect()
+}
+
+#[test]
+fn the_banner_shows_an_update_until_dismissed_and_the_tray_brings_it_back() {
+    let mut h = harness();
+    let window = open_normal(&mut h);
+    assert_eq!(h.app.update_title(), None);
+    newer(&mut h, true);
+    assert_eq!(
+        h.app.update_title().as_deref(),
+        Some("Update available: v9.0.0")
+    );
+    let _ = h.app.view(window);
+    let _ = h.app.update(Message::DismissUpdate);
+    assert!(matches!(sent(&mut h).as_slice(), [Command::DismissUpdate]));
+    let _ = runtime(&mut h, |v| v.update.dismissed = true);
+    assert_eq!(h.app.update_title(), None);
+    // Settings still shows it.
+    assert_eq!(
+        h.app.update_status().as_deref(),
+        Some("Update available: v9.0.0")
+    );
+    let _ = h.app.update(tray(TrayMessage::ShowUpdate));
+    assert!(h.app.update_title().is_some());
+    let _ = h.app.view(window);
+}
+
+#[test]
+fn update_asks_first_only_while_apps_run() {
+    let mut h = harness();
+    let window = open_normal(&mut h);
+    newer(&mut h, true);
+    let _ = h.app.update(Message::Update);
+    assert!(matches!(sent(&mut h).as_slice(), [Command::InstallUpdate]));
+    assert!(!h.app.confirming_update());
+
+    running(&mut h, &["a"]);
+    let _ = h.app.update(Message::Update);
+    assert!(h.app.confirming_update());
+    assert!(sent(&mut h).is_empty(), "nothing before the answer");
+    let _ = h.app.view(window);
+    let _ = h.app.update(Message::CancelUpdate);
+    assert!(!h.app.confirming_update());
+    let _ = h.app.update(Message::Update);
+    let _ = h.app.update(Message::ConfirmUpdate);
+    assert!(matches!(sent(&mut h).as_slice(), [Command::InstallUpdate]));
+
+    // A launch still being prepared counts as an app.
+    let _ = runtime(&mut h, |v| {
+        v.active.clear();
+        v.launching = true;
+    });
+    let _ = h.app.update(Message::Update);
+    assert!(h.app.confirming_update());
+}
+
+#[test]
+fn an_update_under_way_shows_its_step_and_blocks_opening() {
+    let mut h = harness();
+    let window = open_normal(&mut h);
+    ready_catalog(&mut h);
+    newer(&mut h, true);
+    assert!(!h.app.launchable_packages().is_empty());
+    for (step, line) in [
+        (UpdateStep::Downloading, "Downloading v9.0.0\u{2026}"),
+        (UpdateStep::Verifying, "Verifying update\u{2026}"),
+        (UpdateStep::Installing, "Installing update\u{2026}"),
+    ] {
+        // Also after a dismissal: something is happening.
+        let _ = runtime(&mut h, |v| {
+            v.update.step = step;
+            v.update.dismissed = true;
+        });
+        assert_eq!(h.app.update_title().as_deref(), Some(line));
+        assert_eq!(h.app.update_status().as_deref(), Some(line));
+        assert!(h.app.launchable_packages().is_empty());
+        let _ = h.app.view(window);
+    }
+}
+
+#[test]
+fn settings_shows_the_updates_group_states_and_saves_the_switch() {
+    let mut h = harness();
+    let window = open_normal(&mut h);
+    let _ = h.app.update(Message::ShowSettings);
+    assert_eq!(h.app.update_status(), None);
+    let _ = h.app.view(window);
+    let _ = runtime(&mut h, |v| v.update.checking = true);
+    assert_eq!(h.app.update_status().as_deref(), Some("Checking\u{2026}"));
+    let _ = runtime(&mut h, |v| {
+        v.update.checking = false;
+        v.update.checked = true;
+    });
+    assert_eq!(h.app.update_status().as_deref(), Some("Up to date"));
+    let _ = runtime(&mut h, |v| {
+        v.update.check_error = Some("Could not reach GitHub.".into());
+    });
+    assert_eq!(
+        h.app.update_status().as_deref(),
+        Some("Could not reach GitHub.")
+    );
+    let _ = runtime(&mut h, |v| v.report(About::Update, "It broke."));
+    assert_eq!(h.app.update_status().as_deref(), Some("It broke."));
+    let _ = h.app.view(window);
+    newer(&mut h, false);
+    let _ = h.app.view(window);
+    let _ = h.app.update(Message::OpenRelease);
+    let _ = h.app.update(Message::CheckForUpdates);
+    assert!(matches!(
+        sent(&mut h).as_slice(),
+        [Command::OpenReleasePage, Command::CheckForUpdates]
+    ));
+
+    let _ = h.app.update(Message::CheckUpdates(false));
+    let _ = h.app.update(Message::SaveSettings);
+    match sent(&mut h).as_slice() {
+        [Command::Save(draft)] => assert!(!draft.check_for_updates),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_unconfirmed_shutdown_for_an_update_still_leaves() {
+    let mut h = harness();
+    let window = open_normal(&mut h);
+    assert!(has_work(runtime(&mut h, |v| {
+        v.pending_update = Some(PendingUpdate {
+            version: "9.0.0".into(),
+            staged_dir: "/staged".into(),
+            installed_bin: "/bin/phone-tray".into(),
+            no_autostart: false,
+        });
+        v.shutdown_error = Some("a stream is left".into());
+    })));
+    // And Quit works once the coordinator is gone.
+    drop(h.commands);
+    let _ = h.app.view(window);
+    assert!(has_work(h.app.update(Message::Quit)));
+}
+
+#[test]
+fn a_question_that_no_longer_matters_is_forgotten() {
+    let mut h = harness();
+    let _ = open_normal(&mut h);
+    newer(&mut h, true);
+    running(&mut h, &["a"]);
+    let _ = h.app.update(Message::Update);
+    assert!(h.app.confirming_update());
+    // The app is closed in its own window; a later one must not ask again.
+    let _ = runtime(&mut h, |v| v.active.clear());
+    running(&mut h, &["a"]);
+    assert!(!h.app.confirming_update());
 }

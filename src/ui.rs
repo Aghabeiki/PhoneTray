@@ -542,6 +542,29 @@ mod tests {
                 );
             }
         }
+        // The update banner: its text, its Dismiss and Cancel, and its button.
+        let update = paint(banner(ACCENT_TEXT)(&theme).background, BACKGROUND);
+        add(
+            "update banner".into(),
+            banner(ACCENT_TEXT)(&theme).text_color.unwrap_or(TEXT),
+            update,
+        );
+        for status in statuses {
+            let primary = accent_button(&theme, status);
+            add(
+                format!("update banner action {status:?}"),
+                primary.text_color,
+                paint(primary.background, update),
+            );
+            if status != B::Disabled {
+                let quiet = text_button(&theme, status);
+                add(
+                    format!("update banner button {status:?}"),
+                    quiet.text_color,
+                    paint(quiet.background, update),
+                );
+            }
+        }
         for dim in [false, true] {
             let tile = letter_tile(dim)(&theme);
             add(

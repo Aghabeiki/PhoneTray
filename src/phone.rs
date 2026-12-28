@@ -95,12 +95,6 @@ pub fn adb_wake_args(serial: &str) -> Result<Vec<String>, PhoneError> {
     shell_args(serial, &["input", "keyevent", "KEYCODE_WAKEUP"])
 }
 
-/// Whether the phone is awake: `dumpsys power`, first `mWakefulness=` line
-/// only (a fixed command string, nothing from outside).
-pub fn adb_wakefulness_args(serial: &str) -> Result<Vec<String>, PhoneError> {
-    shell_args(serial, &["dumpsys power | grep -m1 mWakefulness="])
-}
-
 /// `Some(true)` awake (screen on, including a screensaver), `Some(false)`
 /// asleep or dozing (screen off), `None` if unknown.
 pub fn parse_awake(text: &str) -> Option<bool> {
@@ -116,8 +110,66 @@ pub fn parse_awake(text: &str) -> Option<bool> {
     }
 }
 
-/// `input keyevent KEYCODE_SLEEP`: puts the phone back to sleep, like a
-/// power-button press (it locks; nothing else changes).
+/// The question "which power groups sleep": the global `mWakefulness=` line,
+/// then per power group a `groupId:` line and its state (a fixed command
+/// string, nothing from outside).
+pub fn adb_power_args(serial: &str) -> Result<Vec<String>, PhoneError> {
+    shell_args(serial, &["dumpsys power | grep -E 'mWakefulness=|groupId'"])
+}
+
+/// Lines read of a power answer; a real one has under twenty.
+const MAX_POWER_LINES: usize = 500;
+
+/// Whether the phone's own screen is asleep or dozing, `None` if unknown.
+///
+/// Android gives every display group its own wakefulness, and the global line
+/// says awake while any group is (an app's virtual display). Group 0 is the
+/// phone's own screen. Without group blocks (older Android) the global line
+/// is the phone.
+pub fn parse_asleep(text: &str) -> Option<bool> {
+    let mut grouped = false;
+    let mut own = false;
+    for line in text.lines().take(MAX_POWER_LINES).map(str::trim) {
+        if let Some(id) = line.strip_prefix("groupId:") {
+            grouped = true;
+            own = id.trim() == "0";
+        } else if let Some(state) = line.strip_prefix("mWakefulness=").filter(|_| own) {
+            return match state {
+                "0" | "3" => Some(true),
+                "1" | "2" => Some(false),
+                _ => None,
+            };
+        }
+    }
+    if grouped {
+        return None;
+    }
+    let global = text
+        .lines()
+        .take(MAX_POWER_LINES)
+        .find(|line| line.trim().starts_with("mWakefulness="))?;
+    parse_awake(global).map(|awake| !awake)
+}
+
+/// Whether a power group other than the phone's own screen (group 0) is awake
+/// or dreaming: an app's virtual display has one of its own.
+pub fn parse_other_awake(text: &str) -> bool {
+    let mut other = false;
+    for line in text.lines().take(MAX_POWER_LINES).map(str::trim) {
+        if let Some(id) = line.strip_prefix("groupId:") {
+            other = id.trim().parse::<u32>().is_ok_and(|id| id != 0);
+        } else if let Some(state) = line.strip_prefix("mWakefulness=") {
+            // Only the line right after a group's id is that group's.
+            if std::mem::take(&mut other) && matches!(state, "1" | "2") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `input keyevent KEYCODE_SLEEP`: puts the phone's own screen to sleep, like
+/// a power-button press (it locks; nothing else changes).
 pub fn adb_sleep_args(serial: &str) -> Result<Vec<String>, PhoneError> {
     shell_args(serial, &["input", "keyevent", "KEYCODE_SLEEP"])
 }

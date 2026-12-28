@@ -7,6 +7,8 @@ use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 #[path = "support/scratch.rs"]
 mod scratch_guard;
 use scratch_guard::Scratch;
+#[path = "coordinator/updates.rs"]
+mod updates;
 
 struct Fixture {
     _scratch: Scratch,
@@ -16,7 +18,11 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let scratch = Scratch::new("coordinator");
+        // Some tests run files they made here, and `/tmp` may be `noexec`.
+        let scratch = Scratch::new_in(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            "coordinator",
+        );
         let root = scratch.path().to_path_buf();
         let exe = root.join("fake");
         // Use an immutable executable: concurrent fork/exec must never inherit a
@@ -42,6 +48,7 @@ impl Fixture {
                 adb: exe.clone(),
                 scrcpy: exe,
                 helper,
+                update: None,
             },
             root,
         }
@@ -733,6 +740,7 @@ fn calls_with(f: &Fixture, word: &str) -> Vec<Vec<String>> {
 #[tokio::test]
 async fn phone_tray_owns_the_phone_screen_on_android_15_and_later() {
     let f = Fixture::new();
+    set_group0(&f, true);
     f.set(
         "devices",
         "List of devices attached\n192.168.1.5:5555 device model:Pixel\n",
@@ -749,22 +757,24 @@ async fn phone_tray_owns_the_phone_screen_on_android_15_and_later() {
             app_record("com.example.b")
         ),
     );
+    f.set("appgroup.none", "yes");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
 
-    // First app: the phone is woken before scrcpy starts, then its screen off.
+    // First app: an asleep phone is asked, then woken, before scrcpy starts.
     open(&b, "com.example.a").await;
     until(&mut b, |v| v.screen_off.contains("192.168.1.5:5555")).await;
     let calls = f.calls();
-    let wake = calls
-        .iter()
-        .position(|a| a.iter().any(|s| s == "KEYCODE_WAKEUP"))
-        .expect("woken");
+    let asked = position(&calls, ASK, 0);
     let stream = calls
         .iter()
         .position(|a| a.iter().any(|s| s.starts_with("--new-display=")))
         .expect("streamed");
-    assert!(wake < stream, "wake before the stream starts");
+    assert!(asked < stream, "asked before the stream starts");
+    assert!(
+        position(&calls, "KEYCODE_WAKEUP", 0) < stream,
+        "woken first"
+    );
     let launch = &calls[stream];
     assert!(launch.contains(&"--keep-active".to_string()));
     assert!(
@@ -826,12 +836,13 @@ async fn phone_tray_owns_the_phone_screen_on_android_15_and_later() {
     })
     .await;
     wait_calls(&f, "power-reset", 1).await;
-    assert!(
-        calls_with(&f, "KEYCODE_SLEEP").is_empty(),
-        "it was awake: stays awake"
+    assert_eq!(
+        calls_with(&f, "KEYCODE_SLEEP").len(),
+        1,
+        "we woke it: back to sleep"
     );
 
-    // By hand from the picker.
+    // By hand with no app left: nothing to darken, nothing to give back.
     send(
         &b,
         Command::SetPhoneScreen {
@@ -840,14 +851,15 @@ async fn phone_tray_owns_the_phone_screen_on_android_15_and_later() {
         },
     )
     .await;
-    until(&mut b, |v| v.screen_off.contains("192.168.1.5:5555")).await;
-    // Quit gives it back.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
     quit(&mut b).await;
-    assert_eq!(calls_with(&f, "power-reset").len(), 2);
+    assert_eq!(calls_with(&f, "power-off").len(), 1);
+    assert_eq!(calls_with(&f, "power-reset").len(), 1);
 }
 #[tokio::test]
 async fn older_android_uses_scrcpy_for_the_first_app_only() {
     let f = Fixture::new();
+    set_group0(&f, true);
     f.set(
         "devices",
         "List of devices attached\n192.168.1.5:5555 device model:Pixel\n",
@@ -895,7 +907,7 @@ async fn a_phone_that_was_asleep_goes_back_to_sleep() {
         "displayhelp",
         "  power-reset DISPLAY_ID\n  power-off DISPLAY_ID\n",
     );
-    f.set("wakefulness", "  mWakefulness=Dozing\n");
+    set_group0(&f, true);
     f.set(
         "catalog",
         &format!(
@@ -904,12 +916,12 @@ async fn a_phone_that_was_asleep_goes_back_to_sleep() {
             app_record("com.example.b")
         ),
     );
+    f.set("appgroup.none", "yes");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.a").await;
     until(&mut b, |v| v.screen_off.contains("192.168.1.5:5555")).await;
-    // The phone is awake now (woken, kept awake); that must not count.
-    f.set("wakefulness", "  mWakefulness=Awake\n");
+    // The phone is awake now (woken); that must not count.
     open(&b, "com.example.b").await;
     until(&mut b, |v| {
         v.active
@@ -917,12 +929,6 @@ async fn a_phone_that_was_asleep_goes_back_to_sleep() {
             .is_some_and(|a| a.len() == 2)
     })
     .await;
-    assert_eq!(
-        calls_with(&f, "dumpsys power | grep -m1 mWakefulness=").len(),
-        1,
-        "first app only"
-    );
-
     send(
         &b,
         Command::Stop {
@@ -956,7 +962,7 @@ async fn a_phone_that_was_asleep_goes_back_to_sleep() {
     assert!(sleep < reset, "sleep first, so the screen stays dark");
 
     // Quit with an app open on a phone that was asleep: same restore.
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    set_group0(&f, true);
     open(&b, "com.example.a").await;
     until(&mut b, |v| v.screen_off.contains("192.168.1.5:5555")).await;
     quit(&mut b).await;
@@ -966,6 +972,7 @@ async fn a_phone_that_was_asleep_goes_back_to_sleep() {
 #[tokio::test]
 async fn screen_off_waits_for_the_wake_and_is_cancelled_by_a_quick_close() {
     let f = Fixture::new();
+    set_group0(&f, true);
     f.set(
         "devices",
         "List of devices attached\n192.168.1.5:5555 device model:Pixel\n",
@@ -974,6 +981,7 @@ async fn screen_off_waits_for_the_wake_and_is_cancelled_by_a_quick_close() {
         "displayhelp",
         "  power-reset DISPLAY_ID\n  power-off DISPLAY_ID\n",
     );
+    f.set("appgroup.none", "yes");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1001,6 +1009,7 @@ async fn screen_off_waits_for_the_wake_and_is_cancelled_by_a_quick_close() {
 #[tokio::test]
 async fn screen_state_is_per_phone_and_commands_use_the_connection() {
     let f = Fixture::new();
+    set_group0(&f, true);
     f.set(
         "devices",
         "List of devices attached\n192.168.1.5:5555 device model:Pixel\n",
@@ -1010,6 +1019,7 @@ async fn screen_state_is_per_phone_and_commands_use_the_connection() {
         "  power-reset DISPLAY_ID\n  power-off DISPLAY_ID\n",
     );
     f.set("hwid.192.168.1.5:5555", "HW1\n");
+    f.set("appgroup.none", "yes");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1043,13 +1053,13 @@ async fn screen_state_is_per_phone_and_commands_use_the_connection() {
 #[tokio::test]
 async fn usb_phone_never_gets_its_screen_switched_off() {
     let f = Fixture::new();
-    // Android 15+ and asleep before: woken, kept running, never switched off,
-    // and put back to sleep when its last app closes.
+    // Android 15+ and asleep before: woken, kept running, never switched off
+    // and never put to sleep.
     f.set(
         "displayhelp",
         "  power-reset DISPLAY_ID\n  power-off DISPLAY_ID\n",
     );
-    f.set("wakefulness", "  mWakefulness=Dozing\n");
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1077,8 +1087,9 @@ async fn usb_phone_never_gets_its_screen_switched_off() {
     )
     .await;
     until(&mut b, |v| v.active.is_empty()).await;
-    wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
     quit(&mut b).await;
+    assert!(calls_with(&f, "KEYCODE_SLEEP").is_empty());
     assert!(calls_with(&f, "power-off").is_empty());
     let launch = f
         .calls()
@@ -1090,6 +1101,7 @@ async fn usb_phone_never_gets_its_screen_switched_off() {
 #[tokio::test]
 async fn usb_phone_on_older_android_does_not_get_turn_screen_off() {
     let f = Fixture::new();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1106,6 +1118,7 @@ async fn usb_phone_on_older_android_does_not_get_turn_screen_off() {
 #[tokio::test]
 async fn moving_to_usb_gives_the_screen_back() {
     let f = Fixture::new();
+    set_group0(&f, true);
     let wifi = "192.168.1.5:5555";
     f.set(
         "devices",
@@ -1116,6 +1129,7 @@ async fn moving_to_usb_gives_the_screen_back() {
         "displayhelp",
         "  power-reset DISPLAY_ID\n  power-off DISPLAY_ID\n",
     );
+    f.set("appgroup.none", "yes");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1376,6 +1390,12 @@ fn wifi_fixture() -> Fixture {
     );
     f
 }
+/// Android 15+, apps without a power group of their own: `power-off` it is.
+fn fallback_fixture() -> Fixture {
+    let f = wifi_fixture();
+    f.set("appgroup.none", "yes");
+    f
+}
 fn stop_app() -> Command {
     Command::Stop {
         phone_key: WIFI.into(),
@@ -1391,8 +1411,9 @@ fn removable_scrcpy(f: &mut Fixture) -> PathBuf {
 }
 
 #[tokio::test]
-async fn close_between_the_two_switch_offs_gives_the_screen_back() {
-    let f = wifi_fixture();
+async fn close_after_the_switch_off_gives_the_screen_back() {
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1403,17 +1424,14 @@ async fn close_between_the_two_switch_offs_gives_the_screen_back() {
     until(&mut b, |v| v.active.is_empty()).await;
     wait_calls(&f, "power-reset", 1).await;
     tokio::time::sleep(Duration::from_millis(3000)).await;
-    assert_eq!(
-        calls_with(&f, "power-off").len(),
-        1,
-        "cancelled by the close"
-    );
+    assert_eq!(calls_with(&f, "power-off").len(), 1, "sent once");
     quit(&mut b).await;
 }
 
 #[tokio::test]
-async fn quit_between_the_two_switch_offs_gives_the_screen_back() {
-    let f = wifi_fixture();
+async fn quit_after_the_switch_off_gives_the_screen_back() {
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1425,7 +1443,8 @@ async fn quit_between_the_two_switch_offs_gives_the_screen_back() {
 
 #[tokio::test]
 async fn a_failed_switch_off_is_an_error_not_off_and_is_still_restored() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("screen.fail", "yes");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1444,8 +1463,8 @@ async fn a_failed_switch_off_is_an_error_not_off_and_is_still_restored() {
 
 #[tokio::test]
 async fn a_give_back_that_failed_offline_is_retried_on_reconnect_without_sleep() {
-    let f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1474,8 +1493,8 @@ async fn a_give_back_that_failed_offline_is_retried_on_reconnect_without_sleep()
 
 #[tokio::test]
 async fn a_failed_spawn_puts_a_woken_phone_back_to_sleep() {
-    let mut f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let mut f = fallback_fixture();
+    set_group0(&f, true);
     let scrcpy = removable_scrcpy(&mut f);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1489,8 +1508,8 @@ async fn a_failed_spawn_puts_a_woken_phone_back_to_sleep() {
 
 #[tokio::test]
 async fn a_launch_refused_for_a_changed_user_puts_the_phone_back_to_sleep() {
-    let f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     f.set("user", "10\n");
@@ -1503,8 +1522,8 @@ async fn a_launch_refused_for_a_changed_user_puts_the_phone_back_to_sleep() {
 #[tokio::test]
 async fn a_cancelled_or_quit_preparation_puts_the_phone_back_to_sleep() {
     for quit_during in [false, true] {
-        let f = wifi_fixture();
-        f.set("wakefulness", "  mWakefulness=Asleep\n");
+        let f = fallback_fixture();
+        set_group0(&f, true);
         f.set("wake.delay", "3000");
         let mut b = f.start();
         until(&mut b, |v| v.catalog_current).await;
@@ -1522,7 +1541,7 @@ async fn a_cancelled_or_quit_preparation_puts_the_phone_back_to_sleep() {
 
 #[tokio::test]
 async fn an_awake_phone_is_not_put_to_sleep_by_a_failed_launch() {
-    let mut f = wifi_fixture();
+    let mut f = fallback_fixture();
     let scrcpy = removable_scrcpy(&mut f);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1535,7 +1554,8 @@ async fn an_awake_phone_is_not_put_to_sleep_by_a_failed_launch() {
 
 #[tokio::test]
 async fn a_give_back_that_keeps_failing_is_not_retried_forever() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1554,7 +1574,8 @@ async fn a_give_back_that_keeps_failing_is_not_retried_forever() {
 
 #[tokio::test]
 async fn a_new_stream_takes_over_a_pending_give_back() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -1580,7 +1601,8 @@ async fn a_new_stream_takes_over_a_pending_give_back() {
 
 #[tokio::test]
 async fn a_probe_without_an_answer_is_not_cached_and_leaves_the_screen_alone() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("displayhelp", "");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1592,6 +1614,7 @@ async fn a_probe_without_an_answer_is_not_cached_and_leaves_the_screen_alone() {
         "displayhelp",
         "  power-reset DISPLAY_ID\n  power-off DISPLAY_ID\n",
     );
+    set_group0(&f, true);
     open(&b, "com.example.app").await;
     until(&mut b, |v| !v.screen_off.is_empty()).await;
     quit(&mut b).await;
@@ -1637,11 +1660,12 @@ fn position(calls: &[Vec<String>], word: &str, nth: usize) -> usize {
 
 #[tokio::test]
 async fn a_failed_manual_turn_on_can_be_pressed_again() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
-    wait_calls(&f, "power-off", 2).await;
+    wait_calls(&f, "power-off", 1).await;
     until(&mut b, |v| v.screen_off.contains(WIFI)).await;
     f.set("screen.fail", "yes");
     set_screen(&b, false).await;
@@ -1661,8 +1685,8 @@ async fn a_failed_manual_turn_on_can_be_pressed_again() {
 
 #[tokio::test]
 async fn a_reopen_during_a_slow_sleep_wakes_after_it_and_sleeps_again_on_close() {
-    let f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("sleep.delay", "1500");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1685,8 +1709,8 @@ async fn a_reopen_during_a_slow_sleep_wakes_after_it_and_sleeps_again_on_close()
 
 #[tokio::test]
 async fn a_reopen_just_after_close_still_remembers_that_we_woke_it() {
-    let f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("sleep.delay", "800");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1694,8 +1718,6 @@ async fn a_reopen_just_after_close_still_remembers_that_we_woke_it() {
     until(&mut b, |v| !v.active.is_empty()).await;
     send(&b, stop_app()).await;
     wait_file(&f, "sleep.started").await;
-    // The phone still says awake: the sleep has not arrived yet.
-    f.set("wakefulness", "  mWakefulness=Awake\n");
     open(&b, "com.example.app").await;
     until(&mut b, |v| !v.active.is_empty()).await;
     send(&b, stop_app()).await;
@@ -1706,7 +1728,8 @@ async fn a_reopen_just_after_close_still_remembers_that_we_woke_it() {
 #[tokio::test]
 async fn an_offline_wifi_connection_is_not_used_to_give_the_screen_back() {
     for at_quit in [false, true] {
-        let f = wifi_fixture();
+        let f = fallback_fixture();
+        set_group0(&f, true);
         f.set("hwid.192.168.1.5:5555", "HW1\n");
         let mut b = f.start();
         until(&mut b, |v| v.catalog_current).await;
@@ -1733,14 +1756,15 @@ async fn an_offline_wifi_connection_is_not_used_to_give_the_screen_back() {
 
 #[tokio::test]
 async fn a_failed_launch_over_usb_leaves_a_wifi_stream_screen_off() {
-    let mut f = wifi_fixture();
+    let mut f = fallback_fixture();
+    set_group0(&f, true);
     two_apps(&f);
     f.set("hwid.192.168.1.5:5555", "HW1\n");
     let scrcpy = removable_scrcpy(&mut f);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
-    wait_calls(&f, "power-off", 2).await;
+    wait_calls(&f, "power-off", 1).await;
     until(&mut b, |v| v.screen_off.contains("HW1")).await;
     f.set(
         "devices",
@@ -1762,8 +1786,8 @@ async fn a_failed_launch_over_usb_leaves_a_wifi_stream_screen_off() {
 
 #[tokio::test]
 async fn a_hardware_id_learned_mid_stream_keeps_the_phone_state() {
-    let f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("hwid.fail", "yes");
     f.set("hwid.192.168.1.5:5555", "HW1\n");
     let mut b = f.start();
@@ -1787,14 +1811,17 @@ async fn a_hardware_id_learned_mid_stream_keeps_the_phone_state() {
 
 #[tokio::test]
 async fn a_failed_switch_off_for_a_second_app_is_reported() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     two_apps(&f);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
-    wait_calls(&f, "power-off", 2).await;
+    wait_calls(&f, "power-off", 1).await;
     until(&mut b, |v| v.screen_off.contains(WIFI)).await;
     f.set("screen.fail", "yes");
+    // The phone went to sleep: the wake for this app turns the panel on.
+    set_group0(&f, true);
     open(&b, "com.example.b").await;
     until(&mut b, |v| {
         problem(v).starts_with("Could not switch the phone's screen off") && v.screen_off.is_empty()
@@ -1807,7 +1834,8 @@ async fn a_failed_switch_off_for_a_second_app_is_reported() {
 
 #[tokio::test]
 async fn an_error_printed_with_success_status_counts_as_a_failure() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("screen", "Error: no such display\n");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1845,9 +1873,9 @@ async fn an_error_printed_with_success_status_counts_as_a_failure() {
 
 #[tokio::test]
 async fn a_failed_second_launch_does_not_sleep_a_phone_in_use() {
-    let mut f = wifi_fixture();
+    let mut f = fallback_fixture();
     two_apps(&f);
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    set_group0(&f, true);
     let scrcpy = removable_scrcpy(&mut f);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -1864,10 +1892,10 @@ async fn a_failed_second_launch_does_not_sleep_a_phone_in_use() {
 }
 
 #[tokio::test]
-async fn a_woken_phone_goes_back_to_sleep_whatever_the_screen_setting() {
+async fn the_screen_setting_at_app_start_decides_about_the_sleep() {
     for save_mid_stream in [false, true] {
-        let f = wifi_fixture();
-        f.set("wakefulness", "  mWakefulness=Asleep\n");
+        let f = fallback_fixture();
+        set_group0(&f, true);
         let mut b = f.start();
         until(&mut b, |v| v.catalog_current).await;
         let mut draft = draft_from_settings(&DEFAULT_SETTINGS);
@@ -1884,18 +1912,22 @@ async fn a_woken_phone_goes_back_to_sleep_whatever_the_screen_setting() {
             until(&mut b, |v| v.saved_revision == 1).await;
         }
         send(&b, stop_app()).await;
-        wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+        until(&mut b, |v| v.active.is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
         quit(&mut b).await;
+        let sleeps = usize::from(save_mid_stream);
+        assert_eq!(calls_with(&f, "KEYCODE_SLEEP").len(), sleeps);
     }
 }
 
 #[tokio::test]
 async fn a_new_stream_that_leaves_the_screen_alone_gives_it_back_at_once() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
-    wait_calls(&f, "power-off", 2).await;
+    wait_calls(&f, "power-off", 1).await;
     until(&mut b, |v| v.screen_off.contains(WIFI)).await;
     let mut draft = draft_from_settings(&DEFAULT_SETTINGS);
     draft.scrcpy.screen_off = false;
@@ -1907,14 +1939,15 @@ async fn a_new_stream_that_leaves_the_screen_alone_gives_it_back_at_once() {
     open(&b, "com.example.app").await;
     until(&mut b, |v| !v.active.is_empty()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(calls_with(&f, "power-reset").len(), 2);
+    assert_eq!(calls_with(&f, "power-reset").len(), 1);
+    assert!(b.views.borrow().screen_off.is_empty());
     quit(&mut b).await;
 }
 
 #[tokio::test]
 async fn quit_during_a_slow_sleep_gives_the_screen_back_after_it() {
-    let f = wifi_fixture();
-    f.set("wakefulness", "  mWakefulness=Asleep\n");
+    let f = fallback_fixture();
+    set_group0(&f, true);
     f.set("sleep.delay", "1500");
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
@@ -2087,7 +2120,8 @@ async fn closed_while_streaming_still_notices_a_lost_phone_quickly() {
 
 #[tokio::test]
 async fn closed_with_the_screen_still_to_be_given_back_retries_as_fast_as_open() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -2206,7 +2240,8 @@ async fn a_failed_stream_shows_why() {
 
 #[tokio::test]
 async fn failed_listings_do_not_count_as_the_phone_being_gone() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
@@ -2237,11 +2272,12 @@ async fn failed_listings_do_not_count_as_the_phone_being_gone() {
 /// also after the first was dismissed.
 #[tokio::test]
 async fn a_manual_screen_switch_that_fails_again_is_reported_again() {
-    let f = wifi_fixture();
+    let f = fallback_fixture();
+    set_group0(&f, true);
     let mut b = f.start();
     until(&mut b, |v| v.catalog_current).await;
     open(&b, "com.example.app").await;
-    wait_calls(&f, "power-off", 2).await;
+    wait_calls(&f, "power-off", 1).await;
     until(&mut b, |v| v.screen_off.contains(WIFI)).await;
     f.set("screen.fail", "yes");
     set_screen(&b, false).await;
@@ -2260,4 +2296,1413 @@ fn problem(view: &View) -> &str {
         .values()
         .next()
         .map_or("", |p| p.text.as_str())
+}
+
+/// Group answers: the phone's own screen asleep, the app display awake.
+const ASLEEP: &str = "mWakefulness=Awake\ngroupId: 0\nmWakefulness=3\ngroupId: 7\nmWakefulness=1\n";
+const ASK: &str = "dumpsys power | grep -E 'mWakefulness=|groupId'";
+
+/// A Wi-Fi phone we woke, streaming, its screen switched off by us.
+async fn streaming(f: &Fixture) -> Bridge {
+    set_group0(f, true);
+    let mut b = f.start();
+    until(&mut b, |v| v.catalog_current).await;
+    open(&b, "com.example.app").await;
+    wait_calls(f, "power-off", 1).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    b
+}
+fn power_checks(f: &Fixture) -> usize {
+    calls_with(f, ASK).len()
+}
+/// Wait until the listing poll has asked `more` times again.
+async fn asked_again(f: &Fixture, more: usize) {
+    let from = power_checks(f);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while power_checks(f) < from + more {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("not asked again");
+}
+fn wakes(f: &Fixture) -> usize {
+    calls_with(f, "KEYCODE_WAKEUP").len()
+}
+/// Watch every view for `time`: the phone is never shown asleep.
+async fn never_asleep(b: &mut Bridge, time: Duration) {
+    let shown = tokio::time::timeout(time, until(b, |v| !v.asleep.is_empty())).await;
+    assert!(shown.is_err(), "shown asleep again");
+}
+/// Leave one question on its way whose answer comes late.
+async fn slow_question(f: &Fixture) {
+    let _ = fs::remove_file(f.root.join("power.started"));
+    f.set("power.delay", "3000");
+    asked_again(f, 1).await;
+    wait_file(f, "power.started").await;
+    fs::remove_file(f.root.join("power.delay")).unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_that_sleeps_by_itself_is_shown_asleep_and_turn_on_wakes_it() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    let v = until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    assert!(!v.screen_on.contains(WIFI));
+    let woken = wakes(&f);
+    set_screen(&b, false).await;
+    until(&mut b, |v| {
+        v.screen_on.contains(WIFI) && !v.asleep.contains(WIFI) && !v.screen_off.contains(WIFI)
+    })
+    .await;
+    assert_eq!(wakes(&f), woken + 1);
+    let calls = f.calls();
+    assert!(
+        position(&calls, "power-reset", 0) < position(&calls, "KEYCODE_WAKEUP", woken),
+        "panel given back, then woken"
+    );
+    // Nothing switches it off again, and closing does not put it to sleep.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    assert_eq!(calls_with(&f, "power-off").len(), 1);
+    send(&b, stop_app()).await;
+    until(&mut b, |v| v.active.is_empty()).await;
+    quit(&mut b).await;
+    assert!(calls_with(&f, "KEYCODE_SLEEP").is_empty());
+}
+
+#[tokio::test]
+async fn a_wake_by_turn_on_ends_the_sleep_after_the_last_app() {
+    let f = fallback_fixture();
+    set_group0(&f, true);
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    set_screen(&b, false).await;
+    until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+    send(&b, stop_app()).await;
+    until(&mut b, |v| v.active.is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    quit(&mut b).await;
+    assert!(calls_with(&f, "KEYCODE_SLEEP").is_empty());
+}
+
+#[tokio::test]
+async fn turn_on_with_an_awake_phone_sends_no_wake() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    let woken = wakes(&f);
+    set_screen(&b, false).await;
+    until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+    assert_eq!(wakes(&f), woken);
+    assert_eq!(calls_with(&f, "power-reset").len(), 1);
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_fails_keeps_the_last_state_without_a_message() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    f.set("power.fail", "yes");
+    asked_again(&f, 2).await;
+    let v = b.views.borrow().clone();
+    assert!(v.asleep.contains(WIFI) && v.problems.is_empty(), "{v:?}");
+    fs::remove_file(f.root.join("power.fail")).unwrap();
+    f.set("power", "nonsense\n");
+    asked_again(&f, 2).await;
+    assert!(b.views.borrow().asleep.contains(WIFI));
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn power_is_not_asked_while_the_window_is_closed_and_old_answers_are_forgotten() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    send(&b, Command::SetWindowOpen(false)).await;
+    let v = until(&mut b, |v| v.asleep.is_empty()).await;
+    assert!(v.screen_on.is_empty());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = power_checks(&f);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(power_checks(&f), asked);
+    send(&b, Command::SetWindowOpen(true)).await;
+    tokio::time::timeout(
+        Duration::from_millis(1500),
+        until(&mut b, |v| v.asleep.contains(WIFI)),
+    )
+    .await
+    .expect("asked at once");
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn a_phone_without_a_running_app_is_not_asked() {
+    let f = fallback_fixture();
+    let mut b = f.start();
+    until(&mut b, |v| v.catalog_current).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(power_checks(&f), 0);
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn a_usb_phone_shows_its_state_and_is_never_woken_by_the_button() {
+    let f = Fixture::new();
+    let mut b = f.start();
+    until(&mut b, |v| v.catalog_current).await;
+    open(&b, "com.example.app").await;
+    until(&mut b, |v| v.screen_on.contains("phone1")).await;
+    f.set("power", ASLEEP);
+    let v = until(&mut b, |v| v.asleep.contains("phone1")).await;
+    assert!(v.screen_controllable.is_empty());
+    let woken = wakes(&f);
+    send(
+        &b,
+        Command::SetPhoneScreen {
+            phone_key: "phone1".into(),
+            off: false,
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(wakes(&f), woken);
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn two_phones_are_asked_and_shown_independently() {
+    const OTHER: &str = "192.168.1.6:5555";
+    let f = fallback_fixture();
+    f.set("devices", &format!("{LISTED}{OTHER} device model:Other\n"));
+    let mut b = f.start();
+    until(&mut b, |v| v.devices.len() == 2).await;
+    for serial in [WIFI, OTHER] {
+        send(&b, Command::Select(serial.into())).await;
+        until(&mut b, |v| {
+            v.catalog_current && v.catalog.as_ref().is_some_and(|c| c.tag.serial == serial)
+        })
+        .await;
+        open(&b, "com.example.app").await;
+        until(&mut b, |v| v.active.contains_key(serial)).await;
+    }
+    f.set(&format!("power.{OTHER}"), ASLEEP);
+    let v = until(&mut b, |v| v.asleep.contains(OTHER)).await;
+    assert!(!v.asleep.contains(WIFI), "{v:?}");
+    until(&mut b, |v| {
+        v.asleep.contains(OTHER) && !v.asleep.contains(WIFI)
+    })
+    .await;
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn an_answer_older_than_turn_on_is_ignored() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    slow_question(&f).await;
+    fs::remove_file(f.root.join("power")).unwrap();
+    set_screen(&b, false).await;
+    until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+    never_asleep(&mut b, Duration::from_secs(4)).await;
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn an_app_opened_on_a_sleeping_phone_still_wakes_it_and_changes_nothing_after() {
+    let f = fallback_fixture();
+    two_apps(&f);
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    slow_question(&f).await;
+    let woken = wakes(&f);
+    open(&b, "com.example.b").await;
+    until(&mut b, |v| {
+        v.active.get(WIFI).is_some_and(|a| a.len() == 2) && !v.asleep.contains(WIFI)
+    })
+    .await;
+    assert_eq!(wakes(&f), woken + 1);
+    never_asleep(&mut b, Duration::from_secs(4)).await;
+    // The second app woke it, so it goes back to sleep, once.
+    quit(&mut b).await;
+    assert_eq!(calls_with(&f, "KEYCODE_SLEEP").len(), 1);
+}
+
+#[tokio::test]
+async fn older_android_does_not_claim_the_screen_scrcpy_switched_off_is_on() {
+    let f = Fixture::new();
+    set_group0(&f, true);
+    f.set("devices", LISTED);
+    let mut b = f.start();
+    until(&mut b, |v| v.catalog_current).await;
+    open(&b, "com.example.app").await;
+    until(&mut b, |v| !v.active.is_empty()).await;
+    asked_again(&f, 2).await;
+    assert!(b.views.borrow().screen_on.is_empty());
+    f.set("power", "mWakefulness=Asleep\n");
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn a_turn_on_answered_after_the_window_closed_is_not_remembered() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    f.set("power", ASLEEP);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    let woken = wakes(&f);
+    f.set("screen.delay", "1000");
+    set_screen(&b, false).await;
+    send(&b, Command::SetWindowOpen(false)).await;
+    wait_calls(&f, "KEYCODE_WAKEUP", woken + 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    f.set("power.fail", "yes");
+    send(&b, Command::SetWindowOpen(true)).await;
+    let shown = tokio::time::timeout(
+        Duration::from_secs(4),
+        until(&mut b, |v| !v.screen_on.is_empty()),
+    )
+    .await;
+    assert!(shown.is_err(), "claimed on from before the window closed");
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn without_the_screen_off_setting_the_button_is_there_and_works() {
+    let f = fallback_fixture();
+    set_group0(&f, true);
+    let mut b = f.start();
+    until(&mut b, |v| v.catalog_current).await;
+    let mut draft = draft_from_settings(&DEFAULT_SETTINGS);
+    draft.scrcpy.screen_off = false;
+    send(&b, Command::Save(Box::new(draft))).await;
+    until(&mut b, |v| v.saved_revision == 1).await;
+    open(&b, "com.example.app").await;
+    until(&mut b, |v| v.screen_controllable.contains(WIFI)).await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    assert!(calls_with(&f, "power-off").is_empty(), "nothing by itself");
+    set_screen(&b, true).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    set_screen(&b, false).await;
+    until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn turn_on_wakes_a_phone_whose_state_cannot_be_read() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    f.set("power.fail", "yes");
+    let woken = wakes(&f);
+    set_screen(&b, false).await;
+    wait_calls(&f, "KEYCODE_WAKEUP", woken + 1).await;
+    until(&mut b, |v| !v.screen_off.contains(WIFI)).await;
+    let v = b.views.borrow().clone();
+    assert!(v.screen_on.is_empty() && v.asleep.is_empty(), "{v:?}");
+    assert!(v.problems.is_empty(), "{v:?}");
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn turn_on_that_cannot_reach_the_phone_says_so() {
+    let f = fallback_fixture();
+    let mut b = streaming(&f).await;
+    set_screen(&b, false).await;
+    until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+    // The panel is Android's already: only the question and the wake are sent.
+    f.set("power.fail", "yes");
+    f.set("wake.fail", "yes");
+    set_screen(&b, false).await;
+    until(&mut b, |v| {
+        problem(v).starts_with("Could not wake the phone")
+    })
+    .await;
+    quit(&mut b).await;
+}
+
+// Exact command counts per case. A sleeping phone's own screen is
+// group 0 in the fake; the app's group lives as long as its stream.
+
+/// (wakes, sleeps, power-offs, power-resets)
+fn commands(f: &Fixture) -> (usize, usize, usize, usize) {
+    let count = |word| calls_with(f, word).len();
+    (
+        count("KEYCODE_WAKEUP"),
+        count("KEYCODE_SLEEP"),
+        count("power-off"),
+        count("power-reset"),
+    )
+}
+/// The phone's own screen goes to sleep or comes on without Phone Tray.
+fn set_group0(f: &Fixture, asleep: bool) {
+    let state = if asleep { "asleep" } else { "awake" };
+    // The fixtures' phone: on Wi-Fi, or the plain USB one.
+    for serial in [WIFI, "phone1", "HW1"] {
+        f.set(&format!("group0.{serial}"), state);
+    }
+}
+/// Longer than both automatic delays, with a listing poll after them.
+async fn settled() {
+    tokio::time::sleep(Duration::from_millis(6000)).await;
+}
+async fn ready(f: &Fixture) -> Bridge {
+    let mut b = f.start();
+    until(&mut b, |v| v.catalog_current).await;
+    b
+}
+async fn open_and_wait(b: &mut Bridge, package: &str, running: usize) {
+    open(b, package).await;
+    until(b, |v| {
+        v.active.get(WIFI).map_or(0, |apps| apps.len()) == running
+    })
+    .await;
+}
+async fn close_all(b: &mut Bridge) {
+    for package in ["com.example.app", "com.example.b"] {
+        send(
+            b,
+            Command::Stop {
+                phone_key: WIFI.into(),
+                package: package.into(),
+            },
+        )
+        .await;
+    }
+    until(b, |v| v.active.is_empty()).await;
+}
+async fn save_options(b: &mut Bridge, keep_awake: bool, screen_off: bool) {
+    let mut draft = draft_from_settings(&DEFAULT_SETTINGS);
+    draft.scrcpy.keep_awake = keep_awake;
+    draft.scrcpy.screen_off = screen_off;
+    let revision = b.views.borrow().saved_revision;
+    send(b, Command::Save(Box::new(draft))).await;
+    until(b, |v| v.saved_revision == revision + 1).await;
+}
+
+#[tokio::test]
+async fn a_woken_phone_gets_one_sleep_and_nothing_else() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    f.set("panel.stubborn", "yes");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+    let v = b.views.borrow().clone();
+    assert!(v.screen_off.is_empty() && v.screen_on.is_empty(), "{v:?}");
+    close_all(&mut b).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn sleeping_phone_gets_one_wake_and_one_sleep() {
+    for at_quit in [false, true] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+        settled().await;
+        if !at_quit {
+            close_all(&mut b).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+        }
+        quit(&mut b).await;
+        assert_eq!(commands(&f), (1, 1, 0, 0), "{at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn a_phone_that_fell_asleep_before_the_check_gets_nothing() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    set_group0(&f, true);
+    settled().await;
+    close_all(&mut b).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_slow_app_group_is_waited_for() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    f.set("appgroup.delay", "2800");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn without_an_app_group_one_power_off_given_back_at_close() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    f.set("appgroup.none", "yes");
+    f.set("panel.stubborn", "yes");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 0, 1, 0));
+    close_all(&mut b).await;
+    wait_calls(&f, "power-reset", 1).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 1, 1));
+}
+
+/// The window closed: only launches and switch-offs ask the phone.
+async fn unwatched(f: &Fixture) -> Bridge {
+    let b = ready(f).await;
+    send(&b, Command::SetWindowOpen(false)).await;
+    b
+}
+/// Make the next question slow and wait until it runs.
+async fn during_the_question(f: &Fixture) {
+    let _ = fs::remove_file(f.root.join("power.started"));
+    f.set("power.delay", "2000");
+    wait_file(f, "power.started").await;
+    fs::remove_file(f.root.join("power.delay")).unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_phone_is_never_put_to_sleep_after_start() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    let mut b = unwatched(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    f.set("power.fail", "yes");
+    settled().await;
+    assert_eq!(commands(&f), (1, 0, 1, 0));
+    assert_eq!(power_checks(&f), 3, "before the launch, then twice");
+    close_all(&mut b).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 1, 1));
+}
+
+#[tokio::test]
+async fn one_unreadable_answer_is_asked_again_and_then_sleeps() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    let mut b = unwatched(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    f.set("power.fail_once", "yes");
+    settled().await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+    assert_eq!(power_checks(&f), 3);
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn nothing_is_sent_after_an_end_while_the_question_runs() {
+    for event in ["close", "wifi lost", "usb", "quit"] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        f.set("hwid.192.168.1.5:5555", "HW1\n");
+        let mut b = unwatched(&f).await;
+        open(&b, "com.example.app").await;
+        until(&mut b, |v| v.active.contains_key("HW1")).await;
+        during_the_question(&f).await;
+        match event {
+            "close" => {
+                send(
+                    &b,
+                    Command::Stop {
+                        phone_key: "HW1".into(),
+                        package: "com.example.app".into(),
+                    },
+                )
+                .await
+            }
+            "wifi lost" => {
+                f.set("devices", "List of devices attached\n");
+                send(&b, Command::Refresh).await;
+            }
+            "usb" => {
+                f.set(
+                    "devices",
+                    "List of devices attached\nHW1 device model:Pixel\n",
+                );
+                send(&b, Command::Refresh).await;
+            }
+            _ => quit(&mut b).await,
+        }
+        settled().await;
+        let sleeps = usize::from(event != "usb");
+        assert_eq!(commands(&f), (1, sleeps, 0, 0), "{event}");
+        if event != "quit" {
+            quit(&mut b).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn turn_off_after_the_last_app_ended_sends_nothing() {
+    let f = fallback_fixture();
+    let mut b = ready(&f).await;
+    save_options(&mut b, true, false).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    close_all(&mut b).await;
+    set_screen(&b, true).await;
+    settled().await;
+    assert!(b.views.borrow().screen_off.is_empty());
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (0, 0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_second_app_opened_during_the_question_gives_one_sleep() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    two_apps(&f);
+    let mut b = unwatched(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    during_the_question(&f).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_second_app_without_keep_active_during_the_question_means_no_sleep() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    two_apps(&f);
+    let mut b = unwatched(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    during_the_question(&f).await;
+    save_options(&mut b, false, true).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 0, 1, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 1, 1));
+}
+
+#[tokio::test]
+async fn a_second_app_that_fails_during_the_question_leaves_one_sleep() {
+    let mut f = wifi_fixture();
+    set_group0(&f, true);
+    two_apps(&f);
+    let scrcpy = removable_scrcpy(&mut f);
+    let mut b = unwatched(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_file(&f, "stream.started").await;
+    during_the_question(&f).await;
+    fs::remove_file(scrcpy).unwrap();
+    open(&b, "com.example.b").await;
+    until(&mut b, |v| problem(v).contains("Could not start scrcpy")).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_phone_that_slept_since_we_woke_it_is_left_to_its_user() {
+    for (by_us, at_quit) in [(true, false), (true, true), (false, false), (false, true)] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open(&b, "com.example.app").await;
+        if by_us {
+            wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+            until(&mut b, |v| v.asleep.contains(WIFI)).await;
+        } else {
+            // It fell asleep by itself before the check read it.
+            until(&mut b, |v| !v.active.is_empty()).await;
+            set_group0(&f, true);
+            tokio::time::sleep(Duration::from_millis(3000)).await;
+        }
+        set_group0(&f, false);
+        if !at_quit {
+            close_all(&mut b).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+        }
+        quit(&mut b).await;
+        let expected = (1, usize::from(by_us), 0, 0);
+        assert_eq!(commands(&f), expected, "{by_us} {at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_app_that_wakes_it_makes_it_ours_to_put_back() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    two_apps(&f);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    close_all(&mut b).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 2).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (2, 2, 0, 0));
+}
+
+#[tokio::test]
+async fn turn_off_and_turn_on_by_hand() {
+    for groups in [true, false] {
+        let f = wifi_fixture();
+        if !groups {
+            f.set("appgroup.none", "yes");
+        }
+        let mut b = ready(&f).await;
+        save_options(&mut b, true, false).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        wait_file(&f, "stream.started").await;
+        settled().await;
+        assert_eq!(commands(&f), (0, 0, 0, 0));
+        set_screen(&b, true).await;
+        if groups {
+            // At once, without the start delay.
+            tokio::time::timeout(
+                Duration::from_millis(1200),
+                wait_calls(&f, "KEYCODE_SLEEP", 1),
+            )
+            .await
+            .expect("at once");
+            until(&mut b, |v| v.asleep.contains(WIFI)).await;
+        } else {
+            until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+        }
+        set_screen(&b, false).await;
+        until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+        settled().await;
+        let expected = if groups { (1, 1, 0, 0) } else { (0, 0, 1, 1) };
+        assert_eq!(commands(&f), expected, "{groups}");
+        quit(&mut b).await;
+        assert_eq!(commands(&f), expected, "{groups}");
+    }
+}
+
+#[tokio::test]
+async fn turn_on_during_the_start_delay_cancels_the_sleep() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    set_screen(&b, false).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 0, 0, 0));
+    quit(&mut b).await;
+}
+
+#[tokio::test]
+async fn a_screen_woken_by_the_user_is_left_alone() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    set_group0(&f, false);
+    until(&mut b, |v| v.screen_on.contains(WIFI)).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn nothing_is_sent_late_after_close_loss_usb_or_quit() {
+    for event in ["close", "wifi lost", "usb", "quit"] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        f.set("hwid.192.168.1.5:5555", "HW1\n");
+        let mut b = ready(&f).await;
+        open(&b, "com.example.app").await;
+        until(&mut b, |v| v.active.contains_key("HW1")).await;
+        match event {
+            "close" => {
+                send(
+                    &b,
+                    Command::Stop {
+                        phone_key: "HW1".into(),
+                        package: "com.example.app".into(),
+                    },
+                )
+                .await
+            }
+            "wifi lost" => {
+                f.set("devices", "List of devices attached\n");
+                send(&b, Command::Refresh).await;
+            }
+            "usb" => {
+                f.set(
+                    "devices",
+                    "List of devices attached\nHW1 device model:Pixel\n",
+                );
+                send(&b, Command::Refresh).await;
+            }
+            _ => quit(&mut b).await,
+        }
+        settled().await;
+        let sleeps = usize::from(event != "usb");
+        assert_eq!(commands(&f), (1, sleeps, 0, 0), "{event}");
+        if event != "quit" {
+            quit(&mut b).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_launch_on_an_awake_phone_sends_nothing() {
+    let f = wifi_fixture();
+    f.set("power.delay", "2000");
+    let mut b = ready(&f).await;
+    open(&b, "com.example.app").await;
+    wait_file(&f, "power.started").await;
+    send(&b, Command::Refresh).await;
+    settled().await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (0, 0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_second_app_wakes_the_sleeping_phone_and_sleeps_it_once_more() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    two_apps(&f);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 2).await;
+    settled().await;
+    close_all(&mut b).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (2, 2, 0, 0));
+}
+
+#[tokio::test]
+async fn a_second_app_leaves_a_panel_that_is_off_alone() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    two_apps(&f);
+    f.set("appgroup.none", "yes");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    settled().await;
+    assert_eq!(commands(&f), (1, 0, 1, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 1, 1));
+}
+
+#[tokio::test]
+async fn two_phones_are_put_to_sleep_independently() {
+    const OTHER: &str = "192.168.1.6:5555";
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    f.set("devices", &format!("{LISTED}{OTHER} device model:Other\n"));
+    f.set(&format!("group0.{OTHER}"), "asleep");
+    let mut b = f.start();
+    until(&mut b, |v| v.devices.len() == 2).await;
+    for serial in [WIFI, OTHER] {
+        send(&b, Command::Select(serial.into())).await;
+        until(&mut b, |v| {
+            v.catalog_current && v.catalog.as_ref().is_some_and(|c| c.tag.serial == serial)
+        })
+        .await;
+        open(&b, "com.example.app").await;
+        until(&mut b, |v| v.active.contains_key(serial)).await;
+    }
+    settled().await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (2, 2, 0, 0));
+    let slept: Vec<String> = calls_with(&f, "KEYCODE_SLEEP")
+        .into_iter()
+        .map(|a| a[1].clone())
+        .collect();
+    assert!(slept.contains(&WIFI.to_string()) && slept.contains(&OTHER.to_string()));
+}
+
+#[tokio::test]
+async fn a_woken_phone_still_awake_at_the_end_sleeps_once() {
+    for (unreadable, at_quit) in [(false, false), (false, true), (true, false), (true, true)] {
+        let f = fallback_fixture();
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+        if unreadable {
+            f.set("power.fail", "yes");
+        }
+        if !at_quit {
+            close_all(&mut b).await;
+            wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+        }
+        quit(&mut b).await;
+        assert_eq!(commands(&f), (1, 1, 1, 1), "{unreadable} {at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_sleep_is_reported_and_not_retried() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    f.set("sleep.fail", "yes");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    until(&mut b, |v| {
+        problem(v).starts_with("Could not put the phone to sleep")
+    })
+    .await;
+    settled().await;
+    close_all(&mut b).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn without_keep_active_turn_off_is_one_power_off_and_no_sleep() {
+    let f = wifi_fixture();
+    let mut b = ready(&f).await;
+    save_options(&mut b, false, true).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    settled().await;
+    assert_eq!(commands(&f), (0, 0, 0, 0), "not woken: nothing by itself");
+    set_screen(&b, true).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    assert_eq!(commands(&f), (0, 0, 1, 0));
+    close_all(&mut b).await;
+    wait_calls(&f, "power-reset", 1).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (0, 0, 1, 1));
+}
+
+#[tokio::test]
+async fn how_the_app_was_started_decides_not_the_setting_now() {
+    let f = wifi_fixture();
+    let mut b = ready(&f).await;
+    save_options(&mut b, true, false).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_file(&f, "stream.started").await;
+    save_options(&mut b, false, false).await;
+    set_screen(&b, true).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (0, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn one_app_without_keep_active_means_no_sleep() {
+    let f = wifi_fixture();
+    two_apps(&f);
+    let mut b = ready(&f).await;
+    save_options(&mut b, false, false).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    save_options(&mut b, true, false).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    wait_calls(&f, "--serial", 2).await;
+    set_screen(&b, true).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    settled().await;
+    assert_eq!(commands(&f), (0, 0, 1, 0));
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (0, 0, 1, 1));
+}
+
+#[tokio::test]
+async fn one_of_something_is_said_in_the_singular() {
+    let f = Fixture::new();
+    two_apps(&f);
+    let mut b = f.start();
+    until(&mut b, |v| v.status == "2 apps").await;
+    let mut draft = draft_from_settings(&DEFAULT_SETTINGS);
+    draft.max_apps_per_phone = "1".into();
+    send(&b, Command::Save(Box::new(draft))).await;
+    until(&mut b, |v| v.saved_revision == 1).await;
+    open(&b, "com.example.app").await;
+    until(&mut b, |v| !v.active.is_empty()).await;
+    open(&b, "com.example.b").await;
+    until(&mut b, |v| problem(v).contains("already has 1 app open")).await;
+    f.set(
+        "catalog",
+        &format!("{}@@DONE {{\"count\":1}}\n", app_record("com.example.a")),
+    );
+    send(&b, Command::Refresh).await;
+    until(&mut b, |v| v.status == "1 app").await;
+    quit(&mut b).await;
+}
+
+// Phone Tray puts a phone to sleep by itself only if it woke it.
+
+/// One Android 14 phone over Wi-Fi: scrcpy is what darkens its screen.
+fn older_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.set("devices", LISTED);
+    f
+}
+fn dark_launches(f: &Fixture) -> usize {
+    calls_with(f, "--turn-screen-off").len()
+}
+async fn close_and_quit(b: &mut Bridge, at_quit: bool) {
+    if !at_quit {
+        close_all(b).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+    quit(b).await;
+}
+
+#[tokio::test]
+async fn an_awake_phone_gets_no_command_at_all() {
+    for (groups, at_quit) in [(true, false), (true, true), (false, false), (false, true)] {
+        let f = wifi_fixture();
+        two_apps(&f);
+        if !groups {
+            f.set("appgroup.none", "yes");
+        }
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        settled().await;
+        open_and_wait(&mut b, "com.example.b", 2).await;
+        settled().await;
+        assert_eq!(commands(&f), (0, 0, 0, 0), "{groups} {at_quit}");
+        close_and_quit(&mut b, at_quit).await;
+        assert_eq!(commands(&f), (0, 0, 0, 0), "{groups} {at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn a_woken_phone_without_app_groups_is_darkened_then_put_back() {
+    for at_quit in [false, true] {
+        let f = fallback_fixture();
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+        settled().await;
+        assert_eq!(commands(&f), (1, 0, 1, 0), "{at_quit}");
+        close_and_quit(&mut b, at_quit).await;
+        assert_eq!(commands(&f), (1, 1, 1, 1), "{at_quit}");
+        let calls = f.calls();
+        assert!(
+            position(&calls, "KEYCODE_SLEEP", 0) < position(&calls, "power-reset", 0),
+            "sleep first, then the give-back"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_second_app_wakes_a_phone_that_slept_by_itself() {
+    let f = wifi_fixture();
+    two_apps(&f);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    settled().await;
+    set_group0(&f, true);
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_second_app_before_the_check_still_gives_one_sleep() {
+    let f = wifi_fixture();
+    two_apps(&f);
+    set_group0(&f, true);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_before_the_launch_is_not_a_wake_of_ours() {
+    for at_quit in [false, true] {
+        let f = wifi_fixture();
+        f.set("power.fail_once", "yes");
+        let mut b = unwatched(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        settled().await;
+        close_and_quit(&mut b, at_quit).await;
+        assert_eq!(commands(&f), (1, 0, 0, 0), "{at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn without_an_automatic_check_the_phone_follows_its_own_timeout() {
+    for usb in [true, false] {
+        for (slept, at_quit) in [(true, false), (true, true), (false, false), (false, true)] {
+            let f = fallback_fixture();
+            let key = if usb { "phone1" } else { WIFI };
+            if usb {
+                f.set(
+                    "devices",
+                    "List of devices attached\nphone1 device model:Pixel\n",
+                );
+            }
+            set_group0(&f, true);
+            let mut b = ready(&f).await;
+            if !usb {
+                save_options(&mut b, true, false).await;
+            }
+            open(&b, "com.example.app").await;
+            until(&mut b, |v| v.active.contains_key(key)).await;
+            settled().await;
+            if slept {
+                // Its own timeout, then the user's power button, unseen.
+                send(&b, Command::SetWindowOpen(false)).await;
+                set_group0(&f, true);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                set_group0(&f, false);
+            }
+            if !at_quit {
+                send(
+                    &b,
+                    Command::Stop {
+                        phone_key: key.into(),
+                        package: "com.example.app".into(),
+                    },
+                )
+                .await;
+                until(&mut b, |v| v.active.is_empty()).await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+            quit(&mut b).await;
+            assert_eq!(commands(&f), (1, 0, 0, 0), "{usb} {slept} {at_quit}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_closed_before_its_check_still_puts_the_phone_back() {
+    for at_quit in [false, true] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        close_and_quit(&mut b, at_quit).await;
+        assert_eq!(commands(&f), (1, 1, 0, 0), "{at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn turn_on_during_the_delay_keeps_a_woken_phone_awake() {
+    for at_quit in [false, true] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        set_screen(&b, false).await;
+        settled().await;
+        close_and_quit(&mut b, at_quit).await;
+        assert_eq!(commands(&f), (1, 0, 0, 0), "{at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn turn_on_while_a_launch_wakes_the_phone_keeps_it_awake() {
+    let f = wifi_fixture();
+    two_apps(&f);
+    set_group0(&f, true);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    let _ = fs::remove_file(f.root.join("wake.started"));
+    f.set("wake.delay", "1000");
+    open(&b, "com.example.b").await;
+    wait_file(&f, "wake.started").await;
+    set_screen(&b, false).await;
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (2, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn turn_off_on_an_awake_phone_is_one_sleep() {
+    let f = wifi_fixture();
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_file(&f, "stream.started").await;
+    set_screen(&b, true).await;
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (0, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_failed_sleep_of_a_woken_phone_is_not_repeated_at_close() {
+    for at_quit in [false, true] {
+        let f = wifi_fixture();
+        set_group0(&f, true);
+        f.set("sleep.fail", "yes");
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        until(&mut b, |v| {
+            problem(v).starts_with("Could not put the phone to sleep")
+        })
+        .await;
+        close_and_quit(&mut b, at_quit).await;
+        assert_eq!(commands(&f), (1, 1, 0, 0), "{at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn a_sleep_already_sent_at_close_is_not_repeated_after_a_reopen() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    f.set("sleep.fail", "yes");
+    f.set("sleep.delay", "1500");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    send(&b, stop_app()).await;
+    wait_file(&f, "sleep.started").await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_phone_read_as_asleep_by_the_poll_is_no_longer_ours() {
+    let f = fallback_fixture();
+    set_group0(&f, true);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    set_group0(&f, true);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    set_group0(&f, false);
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (1, 0, 1, 1));
+}
+
+#[tokio::test]
+async fn older_android_darkens_only_a_phone_the_launch_woke() {
+    for (asleep, at_quit) in [(true, false), (true, true), (false, false), (false, true)] {
+        let f = older_fixture();
+        set_group0(&f, asleep);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        settled().await;
+        close_and_quit(&mut b, at_quit).await;
+        let n = usize::from(asleep);
+        assert_eq!(commands(&f), (n, n, 0, 0), "{asleep} {at_quit}");
+        assert_eq!(dark_launches(&f), n, "{asleep} {at_quit}");
+    }
+}
+
+#[tokio::test]
+async fn a_woken_older_phone_that_nothing_darkens_follows_its_timeout() {
+    // No `--turn-screen-off` in this scrcpy, or no answer from the probe.
+    for (file, data) in [
+        ("help", "--serial=serial --new-display[=WxH[/DPI]] --start-app=name --max-fps=fps --video-bit-rate=rate --video-codec=codec --no-power-on --no-clipboard-autosync --display-ime-policy=policy --window-title=text --no-audio --keep-active --video-buffer=ms"),
+        ("displayhelp", ""),
+    ] {
+        let f = older_fixture();
+        f.set(file, data);
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        settled().await;
+        close_and_quit(&mut b, false).await;
+        assert_eq!(commands(&f), (1, 0, 0, 0), "{file}");
+        assert_eq!(dark_launches(&f), 0, "{file}");
+    }
+}
+
+#[tokio::test]
+async fn a_move_to_usb_before_the_check_leaves_the_phone_alone_at_close() {
+    for at_quit in [false, true] {
+        let f = wifi_fixture();
+        f.set("hwid.192.168.1.5:5555", "HW1\n");
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open(&b, "com.example.app").await;
+        until(&mut b, |v| v.active.contains_key("HW1")).await;
+        f.set(
+            "devices",
+            "List of devices attached\nHW1 device model:Pixel\n",
+        );
+        send(&b, Command::Refresh).await;
+        settled().await;
+        if !at_quit {
+            send(
+                &b,
+                Command::Stop {
+                    phone_key: "HW1".into(),
+                    package: "com.example.app".into(),
+                },
+            )
+            .await;
+            until(&mut b, |v| v.active.is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+        }
+        quit(&mut b).await;
+        assert_eq!(commands(&f), (1, 0, 0, 0), "{at_quit}");
+    }
+}
+
+// A give-back that succeeded is not sent a second time by the task that
+// replaced the one which sent it.
+
+#[tokio::test]
+async fn turn_on_pressed_again_while_it_runs_gives_the_screen_back_once() {
+    for fail_first in [false, true] {
+        let f = fallback_fixture();
+        set_group0(&f, true);
+        let mut b = streaming(&f).await;
+        let _ = fs::remove_file(f.root.join("screen.started"));
+        f.set("screen.delay", "1000");
+        if fail_first {
+            f.set("screen.fail_once", "yes");
+        }
+        set_screen(&b, false).await;
+        wait_file(&f, "screen.started").await;
+        set_screen(&b, false).await;
+        until(&mut b, |v| !v.screen_off.contains(WIFI)).await;
+        settled().await;
+        quit(&mut b).await;
+        assert_eq!(
+            calls_with(&f, "power-reset").len(),
+            1 + usize::from(fail_first),
+            "{fail_first}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_owed_give_back_is_not_parked_under_an_app_that_darkens_nothing() {
+    let f = fallback_fixture();
+    two_apps(&f);
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_file(&f, "stream.started").await;
+    set_screen(&b, true).await;
+    until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+    f.set("screen.fail", "yes");
+    set_screen(&b, false).await;
+    until(&mut b, |v| {
+        problem(v).starts_with("Could not switch the phone's screen on")
+    })
+    .await;
+    fs::remove_file(f.root.join("screen.fail")).unwrap();
+    open_and_wait(&mut b, "com.example.b", 2).await;
+    until(&mut b, |v| !v.screen_off.contains(WIFI)).await;
+    settled().await;
+    assert_eq!(commands(&f), (0, 0, 1, 2));
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (0, 0, 1, 2));
+}
+
+#[tokio::test]
+async fn a_check_still_waiting_when_the_phone_was_read_asleep_sends_nothing() {
+    let f = wifi_fixture();
+    set_group0(&f, true);
+    // The check's first question finds no app group and waits to ask again.
+    f.set("appgroup.delay", "60000");
+    let mut b = ready(&f).await;
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    asked_again(&f, 1).await;
+    set_group0(&f, true);
+    until(&mut b, |v| v.asleep.contains(WIFI)).await;
+    set_group0(&f, false);
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (1, 0, 0, 0));
+}
+
+#[tokio::test]
+async fn an_app_that_darkens_nothing_leaves_a_dark_phone_ours() {
+    for older in [false, true] {
+        let f = if older {
+            older_fixture()
+        } else {
+            fallback_fixture()
+        };
+        two_apps(&f);
+        set_group0(&f, true);
+        let mut b = ready(&f).await;
+        open_and_wait(&mut b, "com.example.app", 1).await;
+        if !older {
+            until(&mut b, |v| v.screen_off.contains(WIFI)).await;
+        }
+        save_options(&mut b, true, false).await;
+        open_and_wait(&mut b, "com.example.b", 2).await;
+        settled().await;
+        close_and_quit(&mut b, false).await;
+        let expected = if older { (1, 1, 0, 0) } else { (1, 1, 1, 1) };
+        assert_eq!(commands(&f), expected, "{older}");
+    }
+}
+
+#[tokio::test]
+async fn older_android_darkens_a_reopen_that_takes_over_our_unsent_sleep() {
+    let mut f = older_fixture();
+    set_group0(&f, true);
+    let scrcpy = removable_scrcpy(&mut f);
+    f.set("wake.delay", "1000");
+    let mut b = ready(&f).await;
+    open(&b, "com.example.app").await;
+    wait_file(&f, "wake.started").await;
+    // The launch starts nothing, and the restore's question is slow.
+    fs::remove_file(&scrcpy).unwrap();
+    let _ = fs::remove_file(f.root.join("power.started"));
+    f.set("power.delay", "3000");
+    until(&mut b, |v| problem(v).contains("Could not start scrcpy")).await;
+    wait_file(&f, "power.started").await;
+    fs::remove_file(f.root.join("power.delay")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-phone-tool"), &scrcpy).unwrap();
+    open_and_wait(&mut b, "com.example.app", 1).await;
+    wait_file(&f, "stream.started").await;
+    assert_eq!(dark_launches(&f), 1);
+    settled().await;
+    close_and_quit(&mut b, false).await;
+    assert_eq!(commands(&f), (1, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn a_move_to_usb_during_the_power_off_keeps_the_phone_ours() {
+    let f = fallback_fixture();
+    f.set("hwid.192.168.1.5:5555", "HW1\n");
+    set_group0(&f, true);
+    f.set("screen.delay", "1200");
+    let mut b = ready(&f).await;
+    open(&b, "com.example.app").await;
+    wait_calls(&f, "power-off", 1).await;
+    f.set(
+        "devices",
+        "List of devices attached\nHW1 device model:Pixel\n",
+    );
+    send(&b, Command::Refresh).await;
+    wait_calls(&f, "power-reset", 1).await;
+    settled().await;
+    send(
+        &b,
+        Command::Stop {
+            phone_key: "HW1".into(),
+            package: "com.example.app".into(),
+        },
+    )
+    .await;
+    until(&mut b, |v| v.active.is_empty()).await;
+    wait_calls(&f, "KEYCODE_SLEEP", 1).await;
+    quit(&mut b).await;
+    assert_eq!(commands(&f), (1, 1, 1, 1));
 }

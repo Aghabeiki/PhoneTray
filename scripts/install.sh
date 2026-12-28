@@ -106,7 +106,17 @@ starts_flatpak() {
   [[ -f "$AUTOSTART" ]] && grep -q "^Exec=flatpak run .*$ID" "$AUTOSTART"
 }
 
-kde() { command -v kwriteconfig6 >/dev/null && command -v kreadconfig6 >/dev/null; }
+# Any sign of KDE Plasma, also one too old for the rule, so it can say so.
+kde() {
+  local tool
+  for tool in kwin_wayland kwin_x11 kwriteconfig6 kwriteconfig5; do
+    ! command -v "$tool" >/dev/null || return 0
+  done
+  return 1
+}
+# Exit status 3 means this KWin version is not supported; kwin-rule.sh has
+# said so.
+kwin_rule_script() { bash "$HERE/kwin-rule.sh" "$1" || (( $? == 3 )); }
 
 if (( uninstall )); then
   flatpak_scope=""
@@ -136,7 +146,7 @@ if (( uninstall )); then
   done
   rmdir "$LICENSES" "$DATA/phone-tray" 2>/dev/null || true
   if [[ -z "$flatpak_scope" ]] && (( kwin_rule )) && kde && [[ -f "$HERE/kwin-rule.sh" ]]; then
-    bash "$HERE/kwin-rule.sh" remove || warn "Could not remove the KWin rule."
+    kwin_rule_script remove || warn "Could not remove the KWin rule."
   fi
   if (( found )); then
     echo "Phone Tray removed. Its settings and recents are kept in"
@@ -347,7 +357,7 @@ elif starts_flatpak; then
 fi
 
 if (( kwin_rule )) && kde; then
-  bash "$HERE/kwin-rule.sh" install || warn "Could not add the KWin rule."
+  kwin_rule_script install || warn "Could not add the KWin rule."
 fi
 
 # Everything native is in place, so this is the last change: the Flatpak can

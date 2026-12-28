@@ -4,7 +4,7 @@
 //! 8-visible cap stay in `crate::storage::history::split_apps`, and icon
 //! cache I/O stays in `crate::storage::icon_cache`. This module does no I/O.
 
-use crate::model::{AppEntry, CatalogError, DisplaySize, Orientation};
+use crate::model::{counted, AppEntry, CatalogError, DisplaySize, Orientation};
 
 /// Case-insensitive label OR package substring match. An empty `query`
 /// (after trim) matches every app. This is the matcher the picker UI uses.
@@ -60,7 +60,8 @@ pub fn catalog_error_reason(err: &CatalogError) -> String {
         CatalogError::Incomplete { .. } => "The list was incomplete. Press Refresh.".to_owned(),
         CatalogError::MalformedDone => "The list ended unexpectedly. Press Refresh.".to_owned(),
         CatalogError::CountMismatch { expected, seen } => {
-            format!("Only {seen} of {expected} apps arrived. Press Refresh.")
+            let apps = counted(*expected as usize, "app");
+            format!("Only {seen} of {apps} arrived. Press Refresh.")
         }
         CatalogError::Timeout => "The phone took too long. Unlock it and press Refresh.".to_owned(),
         CatalogError::Cancelled => "Loading was cancelled. Press Refresh.".to_owned(),

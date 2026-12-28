@@ -16,10 +16,11 @@ virtual display, so the phone's own screen is not mirrored.
 - USB or Wi-Fi, with QR-code pairing (Android 11+)
 - One row per phone, even when it is connected by USB and Wi-Fi
 - Never unlocks the phone and never writes its settings
+- Tells you about a new release and installs it with one click, never by itself
 
 | Running apps | Wi-Fi pairing | Settings |
 | --- | --- | --- |
-| <img src="docs/images/running-apps.png" width="260" alt="Two apps listed under Now streaming, each with a Stop button."> | <img src="docs/images/wifi-pairing.png" width="260" alt="The Connect over Wi-Fi view with its three steps, a QR code and fields for a pairing code."> | <img src="docs/images/settings.png" width="260" alt="Settings: phone options, layout sizes and stream quality."> |
+| <img src="docs/images/running-apps.png" width="260" alt="Two apps listed under Now streaming, each with a Stop button; the phone is asleep and has a Turn on button."> | <img src="docs/images/wifi-pairing.png" width="260" alt="The Connect over Wi-Fi view with its three steps, a QR code and fields for a pairing code."> | <img src="docs/images/settings.png" width="260" alt="Settings: phone options, layout sizes and stream quality."> |
 
 ## Requirements
 
@@ -64,8 +65,9 @@ is running (choose **Quit** in its tray menu first). It puts:
 - a menu entry, the icon, the app information and the licences under
   `~/.local/share`;
 - an autostart entry, so Phone Tray starts at login (`--no-autostart` skips it);
-- on KDE, a window rule that makes the window open like a tray popup
-  (`--no-kwin-rule` skips it).
+- on KDE Plasma 6.0 to 6.8, a window rule that makes the window open like a
+  tray popup (`--no-kwin-rule` skips it). On another version the rule is
+  skipped, and the window opens as a normal window.
 
 The `XDG_DATA_HOME` and `XDG_CONFIG_HOME` folders are used if you set them.
 
@@ -74,7 +76,16 @@ menu works even if `~/.local/bin` is not in your `PATH`. It sits in the tray. If
 adb or scrcpy cannot run, it says so and quits: they must be in the `PATH` of
 your login session, not only of your terminal.
 
-To update, quit Phone Tray and run the new release's `install.sh`. To uninstall,
+Phone Tray tells you when a newer release is on GitHub: with a banner in its
+window, an item in the tray menu and one desktop notification. If the release
+installer put the program there, **Update** downloads the release, checks it
+against its checksums, quits, runs the new `install.sh` and starts Phone Tray
+again. Starting at login stays on or off as you have it; the KDE window rule is
+added as for a manual install. It needs `curl` and `tar`. Otherwise (for example
+`cargo install`), the button is **Open release**. Nothing is downloaded or
+installed until you press it.
+
+To update by hand, quit Phone Tray and run the new release's `install.sh`. To uninstall,
 run `./install.sh --uninstall` from a release folder. A `phone-tray` in
 `~/.local/bin` that the installer did not put there is kept as
 `phone-tray.before-install-<date>` on install. Your settings stay in
@@ -125,7 +136,8 @@ To remove both, run `PhoneTray/scripts/install.sh --uninstall` and then
 3. Click the tray icon and pick an app. You can lock the phone and put it away.
 
 Running apps are listed under **Now streaming**. **Stop** closes one; **Quit**
-closes all of them.
+closes all of them. Over Wi-Fi, **Turn off** and **Turn on** there control
+[the phone's screen](#the-phones-screen).
 
 **Wi-Fi** (Android 11+, phone and computer on the same network): click **Add
 phone**. On the phone open Settings > System > Developer options > **Wireless
@@ -137,13 +149,50 @@ code. **Remove Wi-Fi** disconnects the phone's Wi-Fi connection.
 while the app list is showing. Settings and pairing stay open. Drag the header
 to move it. In the app list, Up and Down pick an app and Enter opens it.
 
+## The phone's screen
+
+When you open an app:
+
+- **The phone was asleep:** Phone Tray wakes it, still locked, and opens the
+  app. Over Wi-Fi it then puts the phone back to sleep, once for each app you
+  open. The app runs on. If the screen comes on again later, it is left alone.
+- **The phone was awake:** it is left alone, also when you close apps or quit.
+  It follows its own screen timeout, and the app runs on.
+
+Under **Now streaming**, the card shows *screen on*, *screen off* or *asleep*,
+when it is known. *asleep* is the same as after a press of the power button;
+*screen off* means only the screen is dark and the phone stays awake. Over
+Wi-Fi, **Turn off** darkens the phone (usually it goes to sleep, and locks as
+usual) and **Turn on** brings its screen back, waking it if needed.
+
+Special cases:
+
+- **USB:** Phone Tray wakes a sleeping phone but does not put it back to sleep,
+  and there are no *Turn off* and *Turn on* buttons. A phone connected both ways
+  opens new apps over USB.
+- **Only the screen off:** where sleep might stop an app, Phone Tray switches
+  just the screen off, and gives it back when the last app closes or you quit.
+  A phone that it woke is put to sleep then (unless you pressed *Turn on*), so
+  it stays dark.
+- **Closed early:** if the last app closes, or you quit, before a woken phone
+  was put back to sleep, it is put to sleep then. Not after you pressed
+  *Turn on*.
+- **Android 14 and older:** there are no buttons. Over Wi-Fi, scrcpy switches a
+  woken phone's screen off instead, and the phone goes to sleep when the last
+  app closes or you quit.
+- **Disconnected** when the last app closes: a switched-off screen is given back
+  when the phone returns, if Phone Tray still runs. It is not put to sleep then.
+- **With *Turn phone screen off* disabled:** a woken phone is not put back to
+  sleep and its screen is not switched off for you.
+- **With *Keep the app running* disabled:** no phone is woken or put to sleep by
+  itself, and the app window may be black while the phone sleeps.
+
 ## Settings
 
 Changes apply to the next app you open.
 
-- **Phone**: *Keep the app running* (wakes the phone, still locked, and keeps it
-  awake until the last app closes) and *Turn phone screen off* (Wi-Fi only).
-  Both are on by default.
+- **Phone**: *Keep the app running* and *Turn phone screen off* (Wi-Fi only),
+  both on by default. See [The phone's screen](#the-phones-screen).
 - **Layouts**: size and density of the Phone, Tablet and Desktop windows. Apps
   locked to portrait or landscape are only offered matching layouts.
 - **Stream**: frame rate limit, bitrate, codec (H.264, H.265, AV1).
@@ -153,6 +202,8 @@ Changes apply to the next app you open.
 - **Advanced**: window options (resizes with window, fullscreen, always on top,
   no border, picture fit, aspect ratio, system bars), clipboard sharing (off by
   default), and keyboard, mouse and game controller behaviour.
+- **Updates**: *Check for updates* (on by default), the version you run,
+  **Check now**, and the button to update.
 
 ## Privacy
 
@@ -162,28 +213,26 @@ Changes apply to the next app you open.
   source is `android/CatalogHelper.java`, and `scripts/verify.sh` checks that it
   builds into the committed `assets/catalog-helper.jar` byte for byte.
 - **The phone is never unlocked and its settings are never written.** No root,
-  no permissions granted. Phone Tray does change the phone's power state:
-  - it wakes a sleeping phone before opening an app, like the power button,
-    without unlocking it (the lock screen may show);
-  - over Wi-Fi it switches the screen off while apps run (never over USB);
-  - when the last app closes it gives the screen back, and puts the phone to
-    sleep again if Phone Tray woke it.
-
-  If the phone is disconnected at that moment, its screen is given back when it
-  returns, as long as Phone Tray is still running; it is not put to sleep then.
-  Both options are under Settings > Phone.
+  no permissions granted. Only the phone's power state changes: see
+  [The phone's screen](#the-phones-screen).
 - **Data stays on this computer**: settings, recently opened apps (with the
   phone's serial number) and an app-list and icon cache, in
   `~/.config/phone-tray`, `~/.local/state/phone-tray` and `~/.cache/phone-tray`
-  (or your XDG folders). Phone Tray has no network code of its own and no
-  telemetry; adb does the talking to the phone.
+  (or your XDG folders). adb does the talking to the phone. There is no
+  telemetry.
+- **Network**: while *Check for updates* is on (the default), Phone Tray asks
+  `api.github.com` once a day whether there is a newer release (again after an
+  hour if it could not reach it), and downloads from `github.com` only when you
+  choose to update. It uses the `curl` of your computer, over HTTPS only.
+  GitHub sees your IP address and Phone Tray's version. Turn it off in
+  Settings; **Check now** still asks when you press it.
 - **Rights**: Phone Tray runs as your user, like other programs you install.
 - **adb authorization** lets this computer control the phone. Allow it only on a
   computer you trust; you can revoke it on the phone in Developer options.
 
 ## Limitations
 
-- The phone's power button puts the phone, and the apps, to sleep. Wake it (no
+- The phone's power button may also put the apps to sleep. Wake the phone (no
   need to unlock) to continue.
 - On Android 14 and older, closing the first of several apps turns the phone's
   screen back on; press Alt+O in an app window to turn it off.
@@ -196,8 +245,9 @@ Changes apply to the next app you open.
   at the tray; other desktops show it as a normal window.
 - Linux on x86_64 only.
 
-On KDE, `scripts/kwin-rule.sh install|remove|status` manages the window rule by
-hand. It only touches its own rule.
+On KDE Plasma 6.0 to 6.8, `scripts/kwin-rule.sh install|remove|status` manages
+the window rule by hand. It only touches its own rule, and keeps a copy of a file
+with other rules as `kwinrulesrc.before-phone-tray` before the first change.
 
 ## Build
 

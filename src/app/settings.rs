@@ -84,6 +84,7 @@ impl App {
                         self.audio_group(),
                         self.apps_group(),
                         self.advanced_section(),
+                        self.updates_group(),
                     ]
                     .spacing(14)
                 )
@@ -139,12 +140,12 @@ impl App {
             vec![
                 hinted_row(
                     "Keep the app running",
-                    "Wakes the phone, still locked, and keeps it awake until the last app closes.",
+                    "Wakes a sleeping phone, still locked. Apps keep running when its screen times out.",
                     self.switch(o.keep_awake, |o, v| o.keep_awake = v),
                 ),
                 hinted_row(
                     "Turn phone screen off",
-                    "Wi-Fi only. You can switch it back under Now streaming.",
+                    "Wi-Fi only. Puts a phone back to sleep if Phone Tray woke it. For any other, use Turn off.",
                     self.switch(o.screen_off, |o, v| o.screen_off = v),
                 ),
             ],
