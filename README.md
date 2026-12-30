@@ -45,13 +45,13 @@ virtual display, so the phone's own screen is not mirrored.
 
 ## Install
 
-You need the release archive, `PhoneTray-<version>-x86_64-linux.tar.gz`. Take it
-from the repository's
-[Releases page](https://github.com/Aghabeiki/PhoneTray/releases) if there is
-one. Otherwise [build it](#build), which puts it in `dist/`. Then:
+You need the release archive, `PhoneTray-<version>-x86_64-linux.tar.gz`, and its
+`.sha256` file. Take both from the repository's
+[Releases page](https://github.com/Aghabeiki/PhoneTray/releases), or
+[build them](#build), which puts them in `dist/`. Then:
 
 ```sh
-sha256sum -c PhoneTray-<version>-x86_64-linux.tar.gz.sha256   # if you have it
+sha256sum -c PhoneTray-<version>-x86_64-linux.tar.gz.sha256
 tar -xzf PhoneTray-<version>-x86_64-linux.tar.gz
 cd PhoneTray-<version>-x86_64-linux
 ./install.sh
@@ -103,10 +103,12 @@ you can delete that folder.
 
 ### With cargo
 
-You can build and install the program with cargo instead:
+You can build and install the program from
+[crates.io](https://crates.io/crates/phone-tray) with cargo instead. Run the same
+command to update it:
 
 ```sh
-cargo install --locked --git https://github.com/Aghabeiki/PhoneTray --bin phone-tray
+cargo install --locked phone-tray --bin phone-tray
 ```
 
 The build needs Rust 1.85.1 or newer and a C compiler with the C library headers
